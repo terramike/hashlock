@@ -199,6 +199,52 @@ they drop the package in, paste the hash, and download the opened
 file. The page is a single self-contained file (`unlock.html` in the
 repo) that runs entirely on their device.
 
+## The lock page — and sharing your proxy with friends
+
+Once your proxy is up, you don't need the command line to lock
+files — and neither do your friends. The
+**[lock page](https://terramike.github.io/hashlock/lock.html)**
+(source: `lock.html` in this repo) does the whole flow in a browser:
+connect to a proxy, choose a file, sign in Xaman, paste the hash,
+download the locked package. The file is encrypted in the page, on
+the locker’s device — the proxy only creates sign requests and never
+sees the file or the key. The rehearsal is built in. One honest
+difference from the CLI: the page can't verify the signed
+transaction cryptographically, so it relies on the rehearsal (two
+signings, one identical hash) where the CLI also checks the blob.
+
+**What "proxy for friends" means.** Your proxy holds your Xaman app
+keys, and the **proxy token** (`TEST_TOKEN`) is the password for
+using it. To let a friend lock files through your setup, send them
+two things, through different channels like everything else in
+HashLock:
+
+1. The lock-page link with your proxy address attached:
+   `https://terramike.github.io/hashlock/lock.html?proxy=<your proxy address>`
+2. The token, separately.
+
+With those, a friend can create HashLock sign requests — for
+**their own** account, signed in **their own** Xaman — without a
+developer console, a Cloudflare account, or a command line.
+
+**What the token does and doesn't allow.** It lets someone ask your
+Worker to create sign requests. It does **not** let anyone sign
+anything (signing happens in the account holder's Xaman, with their
+key), move funds, or create any other kind of transaction — the
+Worker builds only the one pinned, no-op HashLock challenge, and
+even signed, that challenge submits nothing. Your Xaman app secret
+never leaves the Worker.
+
+**Can it be open to everyone?** The token is not what makes the
+proxy safe — the challenge-only construction is. The token is what
+keeps it *usable*: without it, anyone on the internet could burn
+your Xaman app's rate limits (breaking your own locking), spend
+your Cloudflare free tier, and put sign requests under your app's
+name in strangers' Xaman apps — the fastest way to get an app
+flagged. Keep it to people you actually hand it to. If a token
+leaks or a friendship ends, change `TEST_TOKEN` in the Worker's
+dashboard settings — everyone needs the new one from that moment.
+
 ## Troubleshooting
 
 - **`no Xaman transport configured`** — neither the direct variables

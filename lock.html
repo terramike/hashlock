@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HashLock — lock a file to your wallet</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    margin: 0; min-height: 100vh; display: flex; align-items: flex-start; justify-content: center;
+    background: radial-gradient(1200px 800px at 50% -10%, #1b2a44 0%, #0b111e 55%, #070b13 100%);
+    color: #eef2f7; padding: 28px 16px 56px;
+  }
+  .wrap { width: 100%; max-width: 520px; text-align: center; }
+  h1 { font-size: 27px; margin: 0 0 4px; letter-spacing: 0.3px; }
+  .sub { margin: 0 auto 8px; max-width: 46ch; opacity: 0.88; line-height: 1.5; }
+  .vaultbox { width: min(300px, 78vw); margin: 8px auto 2px; }
+  #ringSpin { transform-origin: 150px 150px; }
+  .vault.working #ringSpin { animation: spin 2.6s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .vault #ringGlow { opacity: 0.25; transition: opacity .5s, stroke .5s; }
+  .vault.armed #ringGlow { opacity: 1; }
+  .vault.sealed #ringGlow { opacity: 1; stroke: #6fe3a1; }
+  .vault.error { animation: shake .45s ease-in-out; }
+  @keyframes shake { 0%,100%{transform:translateX(0)} 20%{transform:translateX(-9px)} 40%{transform:translateX(8px)} 60%{transform:translateX(-6px)} 80%{transform:translateX(4px)} }
+  .vault.error #ringGlow { opacity: 1; stroke: #ff6b6b; }
+  .vaultStatus { min-height: 24px; font-size: 15px; letter-spacing: .4px; opacity: .9; margin: 2px 0 4px; }
+  .panel { max-width: 460px; margin: 0 auto; text-align: left; }
+  .card {
+    border: 1px solid rgba(140,170,210,0.35); border-radius: 12px; padding: 16px;
+    margin-top: 16px; background: rgba(255,255,255,0.04);
+  }
+  .card h2 { font-size: 16px; margin: 0 0 8px; }
+  label { display: block; margin: 12px 0 5px; font-weight: 600; font-size: 14.5px; }
+  label:first-of-type { margin-top: 2px; }
+  .hint { font-size: 13px; opacity: 0.75; margin: 4px 0 0; line-height: 1.45; }
+  input[type="text"], input[type="password"], select {
+    width: 100%; padding: 11px; font-size: 15px; border-radius: 10px;
+    border: 1px solid rgba(140,170,210,0.5); background: rgba(255,255,255,0.05); color: inherit;
+  }
+  input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+  .drop {
+    border: 2px dashed rgba(140,170,210,0.55); border-radius: 12px; padding: 18px 14px;
+    text-align: center; cursor: pointer; line-height: 1.5; margin-top: 6px;
+  }
+  .drop.over { border-color: #6db3ff; background: rgba(80,150,255,0.10); }
+  button {
+    width: 100%; margin-top: 14px; padding: 13px; font-size: 16px; font-weight: 700;
+    border: 0; border-radius: 10px; background: #2f7df6; color: #fff; cursor: pointer;
+  }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.ghost { background: transparent; border: 1px solid rgba(140,170,210,0.5); color: inherit; font-weight: 600; }
+  a.signbtn {
+    display: block; text-align: center; margin-top: 12px; padding: 13px; font-size: 16px; font-weight: 700;
+    border-radius: 10px; background: #25a4e8; color: #fff; text-decoration: none;
+  }
+  .challenge { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.8px; line-height: 1.6;
+    white-space: pre-wrap; word-break: break-all; background: rgba(0,0,0,0.28); border-radius: 8px; padding: 10px 12px; }
+  .status { margin: 12px 0 0; min-height: 22px; line-height: 1.5; }
+  .status.err { color: #ff8f8f; }
+  .status.ok { color: #6fe3a1; }
+  .hidden { display: none; }
+  .check { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; font-size: 14px; line-height: 1.45; }
+  .check input { margin-top: 3px; }
+  details { margin: 22px auto 0; max-width: 460px; font-size: 14px; line-height: 1.55; text-align: left; }
+  summary { cursor: pointer; font-weight: 600; }
+  .foot { margin: 18px auto 0; max-width: 460px; font-size: 13px; opacity: 0.7; line-height: 1.5; }
+  a { color: #6db3ff; }
+</style>
+</head>
+<body>
+  <main class="wrap">
+    <h1>HashLock</h1>
+    <p class="sub">Lock a file to <strong>your Xaman wallet</strong>. You sign once in Xaman,
+      the signature's hash becomes the key, and the locked file downloads — the file itself
+      never leaves this device.</p>
+
+    <div class="vaultbox" aria-hidden="true">
+      <svg class="vault" id="vault" viewBox="0 0 300 300" width="100%">
+        <defs>
+          <radialGradient id="metal" cx="38%" cy="34%" r="80%">
+            <stop offset="0%" stop-color="#5a6c86"/><stop offset="56%" stop-color="#39485e"/>
+            <stop offset="100%" stop-color="#1d2735"/>
+          </radialGradient>
+          <radialGradient id="metalR" cx="62%" cy="34%" r="80%">
+            <stop offset="0%" stop-color="#5a6c86"/><stop offset="100%" stop-color="#1d2735"/>
+          </radialGradient>
+          <clipPath id="clipL"><path d="M150,34 A116,116 0 0,0 150,266 Z"/></clipPath>
+          <clipPath id="clipR"><path d="M150,34 A116,116 0 0,1 150,266 Z"/></clipPath>
+        </defs>
+        <circle cx="150" cy="150" r="147" fill="#0d141f" stroke="#3a4a61" stroke-width="2"/>
+        <circle cx="150" cy="150" r="138" fill="none" stroke="#263449" stroke-width="10"/>
+        <g fill="#54687f">
+          <circle cx="150" cy="14" r="4"/><circle cx="246" cy="54" r="4"/><circle cx="286" cy="150" r="4"/>
+          <circle cx="246" cy="246" r="4"/><circle cx="150" cy="286" r="4"/><circle cx="54" cy="246" r="4"/>
+          <circle cx="14" cy="150" r="4"/><circle cx="54" cy="54" r="4"/>
+        </g>
+        <g id="ringSpin">
+          <circle cx="150" cy="150" r="128" fill="none" stroke="#42536b" stroke-width="7" stroke-dasharray="26 14"/>
+        </g>
+        <circle id="ringGlow" cx="150" cy="150" r="128" fill="none" stroke="#57b6ff" stroke-width="7"
+                stroke-dasharray="26 14" stroke-dashoffset="20" opacity="0.25"/>
+        <g id="doorL">
+          <path d="M150,34 A116,116 0 0,0 150,266 Z" fill="url(#metal)" stroke="#121a26" stroke-width="2"/>
+          <g clip-path="url(#clipL)" stroke="#141d2b" stroke-width="21" stroke-linecap="square">
+            <line x1="86" y1="86" x2="214" y2="214"/><line x1="214" y1="86" x2="86" y2="214"/>
+          </g>
+          <g clip-path="url(#clipL)" stroke="#7d92ad" stroke-width="3.5" opacity="0.55">
+            <line x1="86" y1="86" x2="214" y2="214"/><line x1="214" y1="86" x2="86" y2="214"/>
+          </g>
+        </g>
+        <g id="doorR">
+          <path d="M150,34 A116,116 0 0,1 150,266 Z" fill="url(#metalR)" stroke="#121a26" stroke-width="2"/>
+          <g clip-path="url(#clipR)" stroke="#141d2b" stroke-width="21" stroke-linecap="square">
+            <line x1="86" y1="86" x2="214" y2="214"/><line x1="214" y1="86" x2="86" y2="214"/>
+          </g>
+          <g clip-path="url(#clipR)" stroke="#7d92ad" stroke-width="3.5" opacity="0.55">
+            <line x1="86" y1="86" x2="214" y2="214"/><line x1="214" y1="86" x2="86" y2="214"/>
+          </g>
+        </g>
+        <circle cx="150" cy="150" r="17" fill="#101927" stroke="#7d92ad" stroke-width="2.5"/>
+        <circle id="hub" cx="150" cy="150" r="5.5" fill="#57b6ff"/>
+      </svg>
+    </div>
+    <p class="vaultStatus" id="vaultStatus">THE VAULT IS OPEN — READY TO LOCK</p>
+
+    <div class="panel">
+      <div class="card" id="setupCard">
+        <h2>1 · Connect</h2>
+        <label for="proxyUrl">Proxy address</label>
+        <input type="text" id="proxyUrl" class="mono" placeholder="hashlock-proxy.…workers.dev" autocomplete="off" spellcheck="false">
+        <p class="hint">The HashLock proxy you were given (or your own). It creates the sign request —
+          it never sees your file.</p>
+        <label for="proxyToken">Proxy token</label>
+        <input type="password" id="proxyToken" placeholder="The token that came with the proxy" autocomplete="off">
+        <p class="hint">Sent separately from the proxy address, on purpose. Nothing on this page is saved.</p>
+        <label for="account">Your XRPL account</label>
+        <input type="text" id="account" class="mono" placeholder="r…" autocomplete="off" spellcheck="false">
+        <label for="network">Network</label>
+        <select id="network">
+          <option value="TESTNET" selected>TESTNET — practice</option>
+          <option value="MAINNET">MAINNET — the real ledger</option>
+        </select>
+        <div class="check hidden" id="mainnetCheck">
+          <input type="checkbox" id="mainnetOk">
+          <span>I understand this locks to my <strong>mainnet</strong> account, and the proxy must have mainnet switched on too.</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>2 · Choose the file</h2>
+        <div class="drop" id="drop" role="button" tabindex="0">
+          <strong id="dropTitle">Drop the file here, or tap to choose it</strong>
+          <div class="hint" id="dropSub">It stays on this device — only its encrypted copy is downloaded at the end.</div>
+        </div>
+        <input type="file" id="picker" hidden>
+        <div class="check">
+          <input type="checkbox" id="rehearsal" checked>
+          <span><strong>Rehearsal (recommended):</strong> after locking, sign a second time to prove the file can be opened again before you rely on it.</span>
+        </div>
+        <button id="createBtn" disabled>Create the sign request</button>
+        <p class="status" id="status1" role="status"></p>
+      </div>
+
+      <div class="card hidden" id="signCard">
+        <h2>3 · Sign in Xaman</h2>
+        <p class="hint" style="opacity:.9">Your sign request is ready. Before you sign, compare —
+          Xaman should show exactly this, and nothing else. If anything differs, <strong>do not sign</strong>.</p>
+        <p class="challenge" id="challengeText"></p>
+        <a class="signbtn" id="signLink" href="#" target="_blank" rel="noopener">Open in Xaman to sign</a>
+        <label for="hash1">Then paste the hash Xaman shows after signing</label>
+        <input type="text" id="hash1" class="mono" placeholder="64-character hash" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <p class="hint">You won't find it later unless you sign again — that's the design. Paste it only here, never into a chat.</p>
+        <button id="sealBtn" disabled>Lock the file</button>
+        <p class="status" id="status2" role="status"></p>
+      </div>
+
+      <div class="card hidden" id="rehearseCard">
+        <h2>4 · Rehearsal — prove it opens</h2>
+        <p class="hint" style="opacity:.9">Sign the <strong>identical</strong> request one more time. If the hash matches,
+          your unlock path is proven for this file.</p>
+        <a class="signbtn" id="signLink2" href="#" target="_blank" rel="noopener">Open in Xaman to sign again</a>
+        <label for="hash2">Paste the second hash</label>
+        <input type="text" id="hash2" class="mono" placeholder="64-character hash" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <button id="finishBtn" disabled>Finish and download</button>
+        <p class="status" id="status3" role="status"></p>
+      </div>
+
+      <div class="card hidden" id="doneCard">
+        <h2>Locked ✓</h2>
+        <p class="status ok" id="doneText"></p>
+        <p class="hint">Send the locked file anywhere — it's encrypted. Whoever opens it needs the hash:
+          send that separately, and treat it like the file itself. They can open it on the
+          <a href="https://terramike.github.io/hashlock/unlock.html" target="_blank" rel="noopener">unlock page</a>.</p>
+        <button class="ghost" id="againBtn">Lock another file</button>
+      </div>
+    </div>
+
+    <details>
+      <summary>What does this page talk to?</summary>
+      <p>Unlike the unlock page, locking needs help: something has to ask Xaman to create your
+        sign request. This page talks to exactly two places — <strong>the proxy you named above</strong>
+        (which creates sign requests and never sees your file or your key) and the
+        <strong>public XRP Ledger</strong> (to read your account's public signing key, which is
+        public information). Your file is encrypted here, on your device, and the hash you paste
+        never leaves this tab.</p>
+      <p>The official copy of this page lives in the open in the
+        <a href="https://github.com/terramike/hashlock/blob/main/lock.html" target="_blank" rel="noopener">HashLock repository</a>.
+        If you have an AI assistant, ask it to read this page and check who it talks to.</p>
+      <p>Honest difference from the command-line tool: the CLI verifies the signed transaction
+        cryptographically before trusting the hash. This page can't do that — it relies on the
+        rehearsal instead: two signings, one identical hash, proven before you rely on the file.</p>
+    </details>
+
+    <p class="foot">HashLock — lock a file to a wallet. Sign-only requests: nothing is ever
+      submitted to the ledger and no fee is taken.</p>
+  </main>
+
+<script>
+'use strict';
+/* HashLock v2 lock — browser port of src/lib-v2.mjs (lockXaman), minus blob
+   verification (impossible without the binary codec): the page's integrity
+   anchor is the rehearsal — two signings of the identical challenge must
+   produce the identical hash before a "verified" package is handed over.
+   Derivation, byte for byte: key = HKDF-SHA256(ikm = txid bytes, salt =
+   package salt, info = "hashlock-v2-xaman", 32 bytes); AES-256-GCM, nonce =
+   fileNonce, tag appended to ciphertext, AAD = "hashlock:v2:xaman-hash:<to>".
+   The plaintext file is read and encrypted in this tab only. */
+
+const HL_LLS = 4294967295;
+const HL_DOMAIN = 'HASHLOCK-SELF-V2:';
+const HL_RPC = {
+  TESTNET: 'https://s.altnet.rippletest.net:51234',
+  MAINNET: 'https://s1.ripple.com:51234',
+};
+
+function hlHexToBytes(hex) {
+  if (typeof hex !== 'string') throw new Error('BAD_KEY');
+  const h = hex.replace(/[\s]/g, '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(h)) throw new Error('BAD_KEY');
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+function hlBytesToHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+function hlSaltFromHex(hex) {
+  if (typeof hex !== 'string' || !/^[0-9a-f]{32}$/.test(hex)) throw new Error('BAD_SALT');
+  const out = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+function hlB64(bytes) {
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s);
+}
+function hlB64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function hlDeriveKey(txidHex, saltBytes, subtle) {
+  const ikm = hlHexToBytes(txidHex);
+  const enc = new TextEncoder();
+  const hkdfKey = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+  const keyBits = await subtle.deriveBits(
+    { name: 'HKDF', hash: 'SHA-256', salt: saltBytes, info: enc.encode('hashlock-v2-xaman') },
+    hkdfKey, 256);
+  return subtle.importKey('raw', keyBits, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+/* Build a complete v2 package object, byte-compatible with the CLI's
+   lockXaman output (the strict validator in src/validate-package.mjs
+   accepts it, and the CLI unlocks it). */
+async function hashlockLock(opts, cryptoObj) {
+  const subtle = cryptoObj.subtle;
+  const salt = opts.saltBytes || cryptoObj.getRandomValues(new Uint8Array(16));
+  const nonce = cryptoObj.getRandomValues(new Uint8Array(12));
+  const key = await hlDeriveKey(opts.txidHex, salt, subtle);
+  const enc = new TextEncoder();
+  const ct = await subtle.encrypt(
+    { name: 'AES-GCM', iv: nonce, additionalData: enc.encode('hashlock:v2:xaman-hash:' + opts.address), tagLength: 128 },
+    key, opts.plaintext);
+  const pkg = {
+    format: 'hashlock', version: 2, mode: 'xaman-hash',
+    to: opts.address, filename: opts.filename || null, size: opts.plaintext.length,
+    created: new Date().toISOString(), network: opts.network,
+    signingPubKey: opts.signingPubKey, challengeLls: HL_LLS,
+    salt: hlB64(salt), fileNonce: hlB64(nonce), fileCt: hlB64(new Uint8Array(ct)),
+    recovery: opts.recovery || 'unverified',
+  };
+  return pkg;
+}
+
+/* Decrypt a package with a hash — used for the in-page self-check:
+   a package that doesn't re-open with the pasted hash is never handed over. */
+async function hashlockUnlockBytes(pkg, txidHex, subtle) {
+  const key = await hlDeriveKey(txidHex, hlB64ToBytes(pkg.salt), subtle);
+  const enc = new TextEncoder();
+  const plain = await subtle.decrypt(
+    { name: 'AES-GCM', iv: hlB64ToBytes(pkg.fileNonce), additionalData: enc.encode('hashlock:v2:xaman-hash:' + pkg.to), tagLength: 128 },
+    key, hlB64ToBytes(pkg.fileCt));
+  return new Uint8Array(plain);
+}
+
+/* The account's master signing public key, read from its most recent
+   ledger transaction (public data, via the public RPC). The CLI records
+   the same field from the verified signed blob; here it is best-effort
+   and used only for the unlock-time key-change warning. */
+async function hlFetchSigningPubKey(account, network, fetchFn) {
+  const r = await fetchFn(HL_RPC[network], {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method: 'account_tx', params: [{ account, limit: 1, ledger_index: 'validated' }] }),
+  });
+  const j = await r.json();
+  const tx = j && j.result && j.result.transactions && j.result.transactions[0] && j.result.transactions[0].tx;
+  if (!tx || typeof tx.SigningPubKey !== 'string' || !/^(ED[0-9A-F]{64}|0[23][0-9A-F]{64})$/i.test(tx.SigningPubKey)) {
+    throw new Error('NO_PUBKEY');
+  }
+  return tx.SigningPubKey.toUpperCase();
+}
+
+/* ---- UI wiring (skipped when this script is loaded headlessly for tests) ---- */
+if (typeof document !== 'undefined' && document.getElementById) {
+  const $ = (id) => document.getElementById(id);
+  const vault = $('vault'), vaultStatus = $('vaultStatus');
+  const state = { fileBytes: null, filename: null, saltHex: null, create1: null, create2: null, pkg: null, txid1: null };
+  try {
+    const q = new URLSearchParams(location.search);
+    if (q.get('proxy')) $('proxyUrl').value = q.get('proxy');
+  } catch (e) { /* no query string — fine */ }
+
+  const say = (id, msg, cls) => { const el = $(id); el.textContent = msg; el.className = 'status ' + (cls || ''); };
+  const vaultSay = (t) => { vaultStatus.textContent = t; };
+  const denied = () => { vault.classList.add('error'); setTimeout(() => vault.classList.remove('error'), 600); };
+  const proxyBase = () => $('proxyUrl').value.trim().replace(/\/+$/, '');
+
+  function refreshCreate() {
+    const okSetup = proxyBase() && $('proxyToken').value && /^r[1-9A-HJ-NP-Za-km-z]{24,34}$/.test($('account').value.trim());
+    const okNet = $('network').value !== 'MAINNET' || $('mainnetOk').checked;
+    $('createBtn').disabled = !(okSetup && okNet && state.fileBytes);
+  }
+  for (const id of ['proxyUrl', 'proxyToken', 'account']) $(id).addEventListener('input', refreshCreate);
+  $('network').addEventListener('change', () => {
+    $('mainnetCheck').classList.toggle('hidden', $('network').value !== 'MAINNET');
+    refreshCreate();
+  });
+  $('mainnetOk').addEventListener('change', refreshCreate);
+
+  const drop = $('drop'), picker = $('picker');
+  async function takeFile(file) {
+    state.fileBytes = new Uint8Array(await file.arrayBuffer());
+    state.filename = file.name;
+    $('dropTitle').textContent = 'Got it — ' + file.name;
+    $('dropSub').textContent = (file.size).toLocaleString() + ' bytes, held only in this tab.';
+    vault.classList.add('armed'); vaultSay('FILE LOADED — READY TO LOCK');
+    refreshCreate();
+  }
+  drop.addEventListener('click', () => picker.click());
+  drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') picker.click(); });
+  picker.addEventListener('change', () => { if (picker.files[0]) takeFile(picker.files[0]); });
+  for (const ev of ['dragover', 'dragenter']) drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', (e) => { e.preventDefault(); drop.classList.remove('over'); });
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) takeFile(f); });
+
+  async function proxyCreate() {
+    const r = await fetch(proxyBase() + '/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Test-Token': $('proxyToken').value },
+      body: JSON.stringify({
+        account: $('account').value.trim(), saltHex: state.saltHex,
+        network: $('network').value, lls: HL_LLS,
+      }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.uuid || !j.signUrl) throw new Error(j.error || ('proxy answered ' + r.status));
+    return j;
+  }
+  async function proxyDelete(c) {
+    if (!c) return;
+    try {
+      await fetch(proxyBase() + '/result/' + c.uuid, {
+        method: 'DELETE', headers: { 'X-Test-Token': $('proxyToken').value, 'X-Capability': c.capability },
+      });
+    } catch (e) { /* spent payloads expire on their own; cleanup is best-effort */ }
+  }
+
+  $('createBtn').addEventListener('click', async () => {
+    say('status1', '', ''); $('createBtn').disabled = true;
+    vault.classList.add('working'); vaultSay('CREATING YOUR SIGN REQUEST…');
+    try {
+      state.saltHex = hlBytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+      state.create1 = await proxyCreate();
+      $('challengeText').textContent =
+        'TransactionType : AccountSet (sign-only — submits nothing)\n' +
+        'Account         : ' + $('account').value.trim() + '\n' +
+        'Network         : ' + $('network').value + '\n' +
+        'Sequence        : 0\nFee             : 12 drops\n' +
+        'LastLedgerSeq.  : ' + HL_LLS + '\n' +
+        'MemoType        : SigLock\n' +
+        'MemoData        : ' + HL_DOMAIN + state.saltHex + '\n' +
+        '— and NO other fields anywhere in the transaction.';
+      $('signLink').href = state.create1.signUrl;
+      $('signCard').classList.remove('hidden');
+      vault.classList.remove('working'); vaultSay('SIGN REQUEST READY');
+      $('signCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (e) {
+      vault.classList.remove('working'); denied(); vaultSay('THE VAULT IS OPEN — READY TO LOCK');
+      say('status1', 'The proxy could not create the request: ' + e.message + ' — check the proxy address, the token, and the account, then try again.', 'err');
+    }
+    refreshCreate();
+  });
+
+  $('hash1').addEventListener('input', () => { $('sealBtn').disabled = $('hash1').value.trim().length === 0; });
+  $('hash2').addEventListener('input', () => { $('finishBtn').disabled = $('hash2').value.trim().length === 0; });
+
+  function downloadPkg() {
+    const name = (state.filename || 'file').replace(/[\\/]/g, '_') + '.hashlock.json';
+    const blob = new Blob([JSON.stringify(state.pkg)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    $('doneText').textContent = 'Saved: ' + name + (state.pkg.recovery === 'verified'
+      ? ' — rehearsal verified, the unlock path is proven for this file.'
+      : ' — recovery UNVERIFIED (no rehearsal). Keep the hash safe; if it is lost or was mistyped, this file cannot be opened.');
+    $('doneCard').classList.remove('hidden');
+    $('doneCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  $('sealBtn').addEventListener('click', async () => {
+    say('status2', '', ''); $('sealBtn').disabled = true;
+    vault.classList.add('working'); vaultSay('LOCKING…');
+    try {
+      state.txid1 = $('hash1').value.replace(/[\s]/g, '').toLowerCase();
+      hlHexToBytes(state.txid1); // validates shape before any work
+      const pub = await hlFetchSigningPubKey($('account').value.trim(), $('network').value, fetch.bind(window));
+      // The package salt MUST be the challenge salt from step 3 — it is
+      // bound into the signed MemoData the hash came from.
+      state.pkg = await hashlockLock({
+        plaintext: state.fileBytes, txidHex: state.txid1,
+        saltBytes: hlSaltFromHex(state.saltHex),
+        address: $('account').value.trim(), network: $('network').value,
+        signingPubKey: pub, filename: state.filename, recovery: 'unverified',
+      }, crypto);
+      const back = await hashlockUnlockBytes(state.pkg, state.txid1, crypto.subtle);
+      if (back.length !== state.fileBytes.length || !back.every((b, i) => b === state.fileBytes[i])) {
+        throw new Error('SELF_CHECK');
+      }
+      vault.classList.remove('working');
+      if ($('rehearsal').checked) {
+        state.create2 = await proxyCreate();
+        $('signLink2').href = state.create2.signUrl;
+        $('rehearseCard').classList.remove('hidden');
+        vaultSay('LOCKED — NOW PROVE IT OPENS');
+        say('status2', 'Locked and self-checked. One more signing proves you can open it again.', 'ok');
+        $('rehearseCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else {
+        await proxyDelete(state.create1);
+        vault.classList.add('sealed'); vaultSay('LOCKED — VAULT SEALED');
+        downloadPkg();
+      }
+    } catch (e) {
+      vault.classList.remove('working'); denied(); vaultSay('SOMETHING WENT WRONG');
+      say('status2', e.message === 'BAD_KEY'
+        ? "That hash isn't complete — it should be exactly 64 letters and numbers, copied in full from Xaman."
+        : e.message === 'NO_PUBKEY'
+          ? "Couldn't read your account's public key from the ledger. Check the account and network, then try again."
+          : 'Locking failed: ' + e.message, 'err');
+    }
+    $('sealBtn').disabled = false;
+  });
+
+  $('finishBtn').addEventListener('click', async () => {
+    say('status3', '', ''); $('finishBtn').disabled = true;
+    try {
+      const txid2 = $('hash2').value.replace(/[\s]/g, '').toLowerCase();
+      hlHexToBytes(txid2);
+      if (txid2 !== state.txid1) {
+        denied(); vaultSay('REHEARSAL FAILED');
+        say('status3', 'The second hash does NOT match the first — this file would not open again reliably, so it has NOT been saved. Start over and make sure both signings are for the identical request.', 'err');
+        $('finishBtn').disabled = false;
+        return;
+      }
+      state.pkg.recovery = 'verified';
+      await proxyDelete(state.create1); await proxyDelete(state.create2);
+      vault.classList.add('sealed'); vaultSay('LOCKED — VAULT SEALED');
+      say('status3', 'Hashes match — unlock path proven for this file.', 'ok');
+      downloadPkg();
+    } catch (e) {
+      denied();
+      say('status3', e.message === 'BAD_KEY' ? "That hash isn't complete — 64 letters and numbers, copied in full." : 'Rehearsal failed: ' + e.message, 'err');
+    }
+    $('finishBtn').disabled = false;
+  });
+
+  $('againBtn').addEventListener('click', () => location.reload());
+}
+</script>
+</body>
+</html>

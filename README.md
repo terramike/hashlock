@@ -122,6 +122,15 @@ ten-minute job, walked through click-by-click in
 **[docs/SETUP-V2.md](docs/SETUP-V2.md)**. Do the testnet run there
 before you lock anything real.
 
+Once a proxy exists, there's also a
+**[browser lock page](https://terramike.github.io/hashlock/lock.html)**
+(source: `lock.html` in this repo): connect to the proxy, choose a
+file, sign in Xaman, paste the hash, download the package — the file
+is encrypted in the page and never leaves the device. It's how you
+share the locking side with friends: the guide's "lock page"
+section explains the proxy token and what sharing it does and
+doesn't allow.
+
 How it works, in short:
 
 - `lock-xaman` creates a Xaman payload carrying a pinned, no-op

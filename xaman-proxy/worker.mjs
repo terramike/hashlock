@@ -223,8 +223,25 @@ async function eligibilityRefusal(env, account, network) {
   return null;
 }
 
+// CORS: the browser lock page (lock.html, hosted on GitHub Pages) calls
+// this Worker cross-origin. CORS is NOT the security boundary here — the
+// X-Test-Token gate and the per-payload HMAC capabilities are — so the
+// origin wildcard is safe: it lets the public page be hosted anywhere
+// while every actual operation still requires the token. Preflight
+// (OPTIONS) requests carry no token by design and are answered before
+// the gate.
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, GET, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, X-Test-Token, X-Capability',
+  'Access-Control-Max-Age': '86400',
+};
+
 export default {
   async fetch(request, env) {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
     if (!env.TEST_TOKEN || request.headers.get('X-Test-Token') !== env.TEST_TOKEN) {
       return json({ error: 'unauthorized' }, 401);
     }
@@ -316,6 +333,7 @@ const json = (obj, status = 200, { noStore = false } = {}) => new Response(JSON.
   status,
   headers: {
     'Content-Type': 'application/json',
+    'Access-Control-Allow-Origin': '*',
     ...(noStore ? { 'Cache-Control': 'no-store' } : {}),
   },
 });

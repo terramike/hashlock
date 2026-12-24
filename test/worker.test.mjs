@@ -449,3 +449,17 @@ test('A1: the Worker pins the uint32-max LLS by default, honors an explicit lega
     assert.equal(r.status, 400, String(bad));
   }
 });
+
+test('CORS: preflight is answered before the token gate, and responses carry the origin header', async (t) => {
+  createOk(t);
+  const pre = await worker.fetch(new Request('https://proxy.example/create', {
+    method: 'OPTIONS',
+    headers: { Origin: 'https://terramike.github.io', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type, x-test-token' },
+  }), ENV);
+  assert.equal(pre.status, 204);
+  assert.equal(pre.headers.get('Access-Control-Allow-Origin'), '*');
+  assert.match(pre.headers.get('Access-Control-Allow-Headers') || '', /X-Test-Token/);
+  const r = await worker.fetch(req('POST', '/create', { body: { account: ACCOUNT, saltHex: SALT_HEX } }), ENV);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('Access-Control-Allow-Origin'), '*');
+});
