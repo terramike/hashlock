@@ -237,7 +237,12 @@ test('HL-G5-C worker: upstream calls refuse redirects and carry an abort deadlin
   assert.equal(r.status, 200);
   assert.ok(calls.length >= 2, 'eligibility RPC + payload create both went upstream');
   for (const c of calls) {
-    assert.equal(c.init.redirect, 'error', 'upstream redirects must be refused');
+    // Q6-F1 option B supersedes the mechanism, not the requirement:
+    // redirect:'manual' + explicit 300–399 rejection refuses redirects
+    // on every Workers compatibility date ('error' throws without the
+    // fetch_redirect_error flag — the live Q6 finding). The refusal
+    // behavior itself is proven by the Q6-F1 tests below.
+    assert.equal(c.init.redirect, 'manual', 'upstream redirects must be refused (manual + status rejection)');
     assert.ok(c.init.signal instanceof AbortSignal, 'upstream calls must carry an abortable deadline');
   }
 });
@@ -387,4 +392,46 @@ test('HL-05 client: requests carry an abortable deadline that actually fires', a
 test('HL-05 client: oversized responses are rejected before parsing', async (t) => {
   stubUpstream(t, async () => new Response('x'.repeat(1024 * 1024 + 16), { status: 200 }));
   await assert.rejects(createSignPayload(proxyTransport, null, { challenge: CH }), /size bound/);
+});
+
+// Q6-F1 (option B): the Worker's upstream fetch must refuse every 3xx —
+// never follow, never forward credentials, never read the body first.
+// The stub IS the upstream here: any second fetch call would be a follow.
+for (const code of [300, 301, 302, 303, 304, 307, 308]) {
+  test(`Q6-F1: eligibility RPC redirect ${code} is refused, not followed`, async (t) => {
+    const calls = stubUpstream(t, async () => new Response(null, {
+      status: code, headers: { Location: 'https://elsewhere.example/steal' },
+    }));
+    const r = await worker.fetch(req('POST', '/create', { body: { account: ACCOUNT, saltHex: SALT_HEX, network: 'TESTNET' } }), ENV);
+    assert.equal(r.status, 502);
+    assert.match((await r.json()).error, /upstream redirect refused/);
+    assert.equal(calls.length, 1, 'exactly one upstream call — no follow');
+    assert.ok(!calls.some((c) => String(c.url).includes('elsewhere.example')), 'redirect target never contacted');
+  });
+}
+
+test('Q6-F1: Xaman-leg redirect is refused and credentials are never forwarded', async (t) => {
+  const calls = stubUpstream(t, async (url, init) => isRpcCall(url, init)
+    ? rpcOkResponse()
+    : new Response(null, { status: 302, headers: { Location: 'https://elsewhere.example/steal' } }));
+  const r = await worker.fetch(req('POST', '/create', { body: { account: ACCOUNT, saltHex: SALT_HEX, network: 'TESTNET' } }), ENV);
+  assert.equal(r.status, 502);
+  assert.match((await r.json()).error, /upstream redirect refused/);
+  const xamanCalls = payloadCalls(calls);
+  assert.equal(xamanCalls.length, 1, 'one Xaman call — the redirect was not followed');
+  assert.ok(!calls.some((c) => String(c.url).includes('elsewhere.example')), 'no call ever carried credentials to the redirect target');
+});
+
+test('Q6-F1: a redirect without a Location header is still refused (status-based)', async (t) => {
+  stubUpstream(t, async () => new Response(null, { status: 302 }));
+  const r = await worker.fetch(req('POST', '/create', { body: { account: ACCOUNT, saltHex: SALT_HEX, network: 'TESTNET' } }), ENV);
+  assert.equal(r.status, 502);
+  assert.match((await r.json()).error, /upstream redirect refused/);
+});
+
+test('Q6-F1: normal upstream operation is unchanged (control)', async (t) => {
+  createOk(t);
+  const r = await worker.fetch(req('POST', '/create', { body: { account: ACCOUNT, saltHex: SALT_HEX, network: 'TESTNET' } }), ENV);
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).uuid, UUID);
 });

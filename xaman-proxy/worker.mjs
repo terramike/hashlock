@@ -133,17 +133,31 @@ async function readBodyCapped(request, maxBytes) {
  * One upstream JSON call (HL-G5-C): redirects refused, and the abortable
  * deadline stays armed until the response BODY has been fully read.
  * Returns { ok, status, json } — json is {} when the body is not JSON.
+ *
+ * Q6-F1 (option B, SOL ruling 2026-12-24): redirects are refused with
+ * redirect:'manual' + an explicit 300–399 rejection. The previous
+ * redirect:'error' throws synchronously in Cloudflare Workers unless
+ * the fetch_redirect_error compatibility flag is set (default only for
+ * compatibility dates >= 2026-12-22) — a by-the-README deploy failed
+ * every upstream call. 'manual' is valid on every compatibility date,
+ * returns the 3xx response without contacting the redirect target, and
+ * the status check below rejects it before its body is read.
  */
 async function upstreamJson(url, init, timeoutMs = UPSTREAM_TIMEOUT_MS) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
-    const r = await fetch(url, { ...init, redirect: 'error', signal: ac.signal });
+    const r = await fetch(url, { ...init, redirect: 'manual', signal: ac.signal });
+    if (r.status >= 300 && r.status < 400) {
+      try { await r.body?.cancel(); } catch { /* body already closed */ }
+      throw new Error('upstream redirect refused');
+    }
     const text = await r.text();
     let j = {};
     try { j = JSON.parse(text); } catch { /* non-JSON upstream body */ }
     return { ok: r.ok, status: r.status, json: j };
   } catch (e) {
+    if (e?.message === 'upstream redirect refused') throw e;
     if (e?.name === 'AbortError') throw new Error(`upstream request timed out after ${timeoutMs} ms`);
     throw new Error('upstream request failed');
   } finally { clearTimeout(timer); }
