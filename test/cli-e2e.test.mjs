@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, truncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import xrpl from 'xrpl';
@@ -55,6 +55,14 @@ async function stubServer(handler) {
   return { hits, url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
 }
 const proxyEnv = (url) => ({ HASHLOCK_XAMAN_PROXY_URL: url, HASHLOCK_XAMAN_PROXY_TOKEN: 'agent-token' });
+// HL-G2-A: lock-xaman checks live account state over JSON-RPC before any
+// payload exists. The stub answers account_info for any account as
+// healthy (sequence > 0, master enabled); the RPC base is pointed at the
+// same stub server via HASHLOCK_XRPL_RPC_URL.
+const rpcHealthy = (body) => body.includes('account_info')
+  ? { json: { result: { account_data: { Sequence: 424242, Flags: 0 } } } }
+  : null;
+const lockEnv = (url) => ({ ...proxyEnv(url), HASHLOCK_XRPL_RPC_URL: url });
 
 test('HL-06 e2e: a hostile package is rejected BEFORE any transport request', async () => {
   const stub = await stubServer(() => ({ json: { uuid: UUID } }));
@@ -101,6 +109,8 @@ test('HL-06/07/08 e2e: valid v2 unlock via stub — bytes, 0600, DELETE cleanup'
 test('HL-08 e2e: unrehearsed lock-xaman labels the package recovery:"unverified" and cleans up', async () => {
   const wallet = xrpl.Wallet.generate('ed25519');
   const stub = await stubServer((req, body) => {
+    const rpc = rpcHealthy(body);
+    if (rpc) return rpc;
     if (req.method === 'POST') {
       const { saltHex } = JSON.parse(body);
       const tx = buildChallengeTx(wallet.classicAddress, Buffer.from(saltHex, 'hex'));
@@ -116,8 +126,10 @@ test('HL-08 e2e: unrehearsed lock-xaman labels the package recovery:"unverified"
     const inPath = join(d, 'note.txt');
     writeFileSync(inPath, 'lock me via stub');
     const pkgPath = join(d, 'pkg.json');
-    const r = await runCli(['lock-xaman', '--in', inPath, '--out', pkgPath, '--account', wallet.classicAddress], { env: proxyEnv(stub.url) });
+    const r = await runCli(['lock-xaman', '--in', inPath, '--out', pkgPath, '--account', wallet.classicAddress], { env: lockEnv(stub.url) });
     assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /account eligible on TESTNET: live sequence 424242/);
+    assert.match(r.stdout, /compare EVERY line with what Xaman shows/, 'pre-sign challenge summary is printed (HL-G2-A)');
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
     assert.equal(pkg.recovery, 'unverified');
     assert.ok(stub.hits.some((h) => h.method === 'DELETE'), 'lock payload deleted after success');
@@ -127,6 +139,8 @@ test('HL-08 e2e: unrehearsed lock-xaman labels the package recovery:"unverified"
 test('HL-08 e2e: a failed rehearsal leaves NO package behind', async () => {
   const wallet = xrpl.Wallet.generate('ed25519');
   const stub = await stubServer((req, body) => {
+    const rpc = rpcHealthy(body);
+    if (rpc) return rpc;
     if (req.method === 'POST') {
       const { saltHex } = JSON.parse(body);
       const tx = buildChallengeTx(wallet.classicAddress, Buffer.from(saltHex, 'hex'));
@@ -144,12 +158,119 @@ test('HL-08 e2e: a failed rehearsal leaves NO package behind', async () => {
     const pkgPath = join(d, 'pkg.json');
     const r = await runCli(
       ['lock-xaman', '--in', inPath, '--out', pkgPath, '--account', wallet.classicAddress, '--rehearsal'],
-      { env: { ...proxyEnv(stub.url), HASHLOCK_UNLOCK_HASH: '00'.repeat(32) } }, // wrong on purpose
+      { env: { ...lockEnv(stub.url), HASHLOCK_UNLOCK_HASH: '00'.repeat(32) } }, // wrong on purpose
     );
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /rehearsal hash does NOT match/);
     assert.ok(!existsSync(pkgPath), 'no package file exists after a failed rehearsal');
   } finally { stub.close(); }
+});
+
+test('HL-G2-A e2e: an ineligible account is refused BEFORE any Xaman request', async () => {
+  const stub = await stubServer((req, body) => {
+    if (body.includes('account_info')) return { json: { result: { error: 'actNotFound' } } };
+    return { json: { uuid: UUID, signUrl: `https://xumm.app/sign/${UUID}`, capability: 'cap' } };
+  });
+  try {
+    const d = dir();
+    const inPath = join(d, 'note.txt');
+    writeFileSync(inPath, 'never locked');
+    const wallet = xrpl.Wallet.generate('ed25519');
+    const r = await runCli(
+      ['lock-xaman', '--in', inPath, '--out', join(d, 'pkg.json'), '--account', wallet.classicAddress],
+      { env: lockEnv(stub.url) },
+    );
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /does not exist on TESTNET/);
+    assert.equal(stub.hits.filter((h) => h.url === '/create').length, 0, 'no payload may be created for an ineligible account');
+    assert.equal(stub.hits.length, 1, 'the only request made was the eligibility RPC');
+  } finally { stub.close(); }
+});
+
+test('HL-G6-A e2e: when blob verification fails after signing, the payload is still deleted', async () => {
+  const wallet = xrpl.Wallet.generate('ed25519');
+  const stub = await stubServer((req, body) => {
+    const rpc = rpcHealthy(body);
+    if (rpc) return rpc;
+    if (req.method === 'POST') return { json: { uuid: UUID, signUrl: `https://xumm.app/sign/${UUID}`, capability: 'cap' } };
+    if (req.method === 'GET') {
+      // A validly signed blob — of the WRONG challenge (different salt).
+      // Verification must reject it, and cleanup must still run.
+      const wrongTx = buildChallengeTx(wallet.classicAddress, Buffer.alloc(16, 0x99));
+      const signed = wallet.sign(wrongTx);
+      return { json: { meta: { signed: true, resolved: true }, response: { hex: signed.tx_blob, txid: signed.hash } } };
+    }
+    return { json: {} };
+  });
+  try {
+    const d = dir();
+    const inPath = join(d, 'note.txt');
+    writeFileSync(inPath, 'verify me');
+    const pkgPath = join(d, 'pkg.json');
+    const r = await runCli(
+      ['lock-xaman', '--in', inPath, '--out', pkgPath, '--account', wallet.classicAddress],
+      { env: lockEnv(stub.url) },
+    );
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /mutated the challenge/);
+    assert.ok(stub.hits.some((h) => h.method === 'DELETE'), 'DELETE attempted even though validation failed');
+    assert.ok(!existsSync(pkgPath), 'no package written for an unverified blob');
+  } finally { stub.close(); }
+});
+
+test('HL-G7-B e2e: a hand-flipped recovery:"verified" still decrypts — and is never called proof', async () => {
+  const stub = await stubServer((req) => {
+    if (req.method === 'POST') return { json: { uuid: UUID, signUrl: `https://xumm.app/sign/${UUID}`, capability: 'cap' } };
+    if (req.method === 'GET') return { json: { meta: { signed: true, resolved: true }, response: { hex: edFixture.blob, txid: edFixture.txid } } };
+    return { json: {} };
+  });
+  try {
+    const d = dir();
+    const plain = Buffer.from('recovery semantics payload');
+    const pkg = lockXaman(plain, {
+      address: edFixture.address, network: 'TESTNET', saltBytes: Buffer.alloc(16, 0x11),
+      txidHex: edFixture.txid, signingPubKey: edFixture.publicKey, recovery: 'unverified',
+    });
+    pkg.recovery = 'verified'; // hand-flipped by "an attacker": unauthenticated field
+    const pkgPath = join(d, 'pkg.json');
+    writeFileSync(pkgPath, JSON.stringify(pkg, null, 2));
+
+    const info = await runCli(['info', '--in', pkgPath]);
+    assert.equal(info.status, 0, info.stderr);
+    assert.match(info.stdout, /recovery \(unauthenticated\): verified — not evidence of rehearsal/);
+
+    const out = join(d, 'out.bin');
+    const r = await runCli(['unlock-xaman', '--in', pkgPath, '--out', out], { env: proxyEnv(stub.url) });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(readFileSync(out), plain, 'ciphertext authentication is unaffected by the flipped label');
+    assert.match(r.stdout, /recovery \(unauthenticated\): verified — not evidence of rehearsal/);
+  } finally { stub.close(); }
+});
+
+test('HL-G7-B e2e: a package with NO recovery field displays as unverified', async () => {
+  const d = dir();
+  const pkg = lockXaman(Buffer.from('x'), {
+    address: edFixture.address, network: 'TESTNET', saltBytes: Buffer.alloc(16, 0x11),
+    txidHex: edFixture.txid, signingPubKey: edFixture.publicKey,
+  });
+  assert.equal(pkg.recovery, undefined);
+  const pkgPath = join(d, 'pkg.json');
+  writeFileSync(pkgPath, JSON.stringify(pkg, null, 2));
+  const info = await runCli(['info', '--in', pkgPath]);
+  assert.equal(info.status, 0, info.stderr);
+  assert.match(info.stdout, /recovery \(unauthenticated\): unverified — not evidence of rehearsal/);
+});
+
+test('HL-G4-A e2e: an oversized package file is refused from its stat, before being read', async () => {
+  const d = dir();
+  const big = join(d, 'big.json');
+  writeFileSync(big, '{}');
+  truncateSync(big, 512 * 1024 * 1024 + 1); // sparse: stat reports > cap without allocating
+  const started = Date.now();
+  const r = await runCli(['info', '--in', big]);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /over the \d+-byte cap; refusing to read it into memory/);
+  assert.ok(Date.now() - started < 10000, 'refusal came from the stat, not after a full read');
 });
 
 test('HL-08/HL-07 e2e: v1 CLI round-trip, overwrite gating, alias refusal, verbose digests', async () => {

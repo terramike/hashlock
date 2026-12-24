@@ -10,17 +10,18 @@
 // (HL-07 — cleanup, not revocation), atomic exclusive 0600 outputs with
 // explicit --force overwrite and input/output alias refusal (HL-08),
 // plaintext digests only behind --verbose (HL-07).
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync, openSync, readSync, closeSync } from 'node:fs';
 import { basename } from 'node:path';
 import { generateWallet, walletFromSeed, lockToAddress, lockSelf, unlock, sha256hex } from './lib.mjs';
 import {
   buildChallengeTx, verifySignedBlob, lockXaman, unlockXaman, challengeForPackage,
   normalizeTxid, newSalt,
 } from './lib-v2.mjs';
-import { parsePackageJson, isValidRAddress } from './validate-package.mjs';
+import { parsePackageJson, isValidRAddress, MAX_PACKAGE_JSON_BYTES } from './validate-package.mjs';
 import { writeFileSafe, assertNotAlias } from './fs-safe.mjs';
 import { readSecretNoEcho } from './secret-prompt.mjs';
 import { transportFromEnv, createSignPayload, pollPayload, deletePayload } from './xaman-client.mjs';
+import { assertAccountEligible } from './account-check.mjs';
 
 function args(argv) {
   const out = { _: [] };
@@ -40,6 +41,35 @@ function readSeed(a) {
   }
   if (process.env.HASHLOCK_SEED) return process.env.HASHLOCK_SEED;
   die('no seed: pass --seed-file <file> or set HASHLOCK_SEED (seeds are never taken as CLI arguments)');
+}
+// HL-G4-A: package files are read BOUNDED. The size cap is enforced from
+// the file's stat BEFORE any read, and again during the read itself (a
+// file that grows between stat and read still cannot exceed the cap) —
+// the previous flow read the whole file into memory and only then let
+// parsePackageJson apply its cap, so an oversized input was fully
+// resident before rejection.
+function readPackageText(path) {
+  let size;
+  try { size = statSync(path).size; } catch { die(`cannot read package file ${path}`); }
+  if (size > MAX_PACKAGE_JSON_BYTES) {
+    die(`package file ${path} is ${size} bytes — over the ${MAX_PACKAGE_JSON_BYTES}-byte cap; refusing to read it into memory`);
+  }
+  const fd = openSync(path, 'r');
+  try {
+    const chunks = [];
+    let total = 0;
+    const buf = Buffer.alloc(64 * 1024);
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      total += n;
+      if (total > MAX_PACKAGE_JSON_BYTES) {
+        die(`package file ${path} grew past the ${MAX_PACKAGE_JSON_BYTES}-byte cap while reading; refusing`);
+      }
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  } finally { closeSync(fd); }
 }
 function readWalletJson(path) {
   try { return JSON.parse(readFileSync(path, 'utf8')); }
@@ -67,6 +97,19 @@ function networkOf(a) {
     die('MAINNET is gated: set HASHLOCK_ALLOW_MAINNET=1 to run a mainnet flow (see docs/v2-spec.md)');
   }
   return n;
+}
+// HL-G2-A pre-sign verification: the user compares this summary against
+// what Xaman displays BEFORE signing. Trust rests on the challenge being
+// constructed from parameters (locally, or by the user's own Worker) plus
+// this comparison — never on a relay's say-so.
+function printChallengeSummary(tx, network) {
+  const memoDataText = Buffer.from(tx.Memos[0].Memo.MemoData, 'hex').toString('utf8');
+  console.log('expected challenge — compare EVERY line with what Xaman shows BEFORE you sign:');
+  console.log('  transaction : AccountSet (sign-only — submits nothing)');
+  console.log(`  account     : ${tx.Account}`);
+  console.log(`  network     : ${network}`);
+  console.log('  Sequence    : 0 · Fee: 12 drops · LastLedgerSequence: 100000000');
+  console.log(`  MemoData    : ${memoDataText}`);
 }
 function gateMainnet(network) {
   if (network === 'MAINNET' && process.env.HASHLOCK_ALLOW_MAINNET !== '1') {
@@ -113,7 +156,7 @@ try {
   } else if (cmd === 'unlock') {
     if (!a.in || !a.out) die('unlock needs --in <package.hashlock.json> --out <file>');
     assertNotAlias(a.in, a.out);
-    const pkg = parsePackageJson(readFileSync(a.in, 'utf8')); // HL-06: validate first
+    const pkg = parsePackageJson(readPackageText(a.in)); // HL-06: validate first
     const wallet = walletFromSeed(readSeed(a));
     const plaintext = unlock(pkg, wallet);
     writeOut(a.out, plaintext, a); // 0600, exclusive unless --force
@@ -126,6 +169,12 @@ try {
     if (!isValidRAddress(a.account)) die('--account is not a valid rAddress');
     assertNotAlias(a.in, a.out);
     const network = networkOf(a);
+    // HL-G2-A: eligibility is established BEFORE any payload exists —
+    // an ineligible account is refused before any Xaman request is made.
+    let acct;
+    try { acct = await assertAccountEligible(a.account, { network }); }
+    catch (e) { die(e.message); }
+    console.log(`account eligible on ${network}: live sequence ${acct.sequence}, master key enabled`);
     const plaintext = readFileSync(a.in);
     const filename = a['no-name'] ? null : basename(a.in);
     const transport = transportFromEnv();
@@ -133,6 +182,7 @@ try {
     const saltHex = saltBytes.toString('hex');
     const tx = buildChallengeTx(a.account, saltBytes);
     const p1 = await createSignPayload(transport, tx, { network, challenge: { account: a.account, saltHex } });
+    printChallengeSummary(tx, network);
     console.log(`sign in Xaman (${network}, account ${a.account}) — sign-only, submits nothing:`);
     console.log(`  ${p1.signUrl}`);
     let v = null, failure = null;
@@ -179,7 +229,7 @@ try {
     assertNotAlias(a.in, a.out);
     // HL-06: the package is fully validated BEFORE any network request —
     // a hostile package must not be able to trigger a signing request.
-    const pkg = parsePackageJson(readFileSync(a.in, 'utf8'));
+    const pkg = parsePackageJson(readPackageText(a.in));
     if (pkg.version !== 2 || pkg.mode !== 'xaman-hash') die('not a v2 xaman-hash package');
     const network = pkg.network; // validator guarantees TESTNET | MAINNET, no defaulting
     gateMainnet(network);
@@ -187,6 +237,7 @@ try {
     const tx = challengeForPackage(pkg);
     const saltHex = Buffer.from(pkg.salt, 'base64').toString('hex');
     const p = await createSignPayload(transport, tx, { network, challenge: { account: pkg.to, saltHex } });
+    printChallengeSummary(tx, network);
     console.log(`sign in Xaman (${network}, account ${pkg.to}) — sign-only, submits nothing:`);
     console.log(`  ${p.signUrl}`);
     let txid = null, failure = null;
@@ -207,13 +258,21 @@ try {
     const plaintext = unlockXaman(pkg, txid);
     writeOut(a.out, plaintext, a); // 0600, exclusive unless --force
     console.log(`unlocked ${a.in} -> ${a.out} (${plaintext.length} bytes)`);
+    console.log(`  recovery (unauthenticated): ${pkg.recovery ?? 'unverified'} — not evidence of rehearsal`);
     if (verbose) console.log(`  sha256: ${sha256hex(plaintext)}`);
 
   } else if (cmd === 'info') {
     if (!a.in) die('info needs --in <package.hashlock.json>');
-    const pkg = parsePackageJson(readFileSync(a.in, 'utf8'));
-    for (const k of ['format', 'version', 'mode', 'to', 'network', 'signingPubKey', 'filename', 'size', 'created', 'recovery']) {
+    const pkg = parsePackageJson(readPackageText(a.in));
+    for (const k of ['format', 'version', 'mode', 'to', 'network', 'signingPubKey', 'filename', 'size', 'created']) {
       if (pkg[k] !== undefined && pkg[k] !== null) console.log(`${k.padEnd(14)}: ${pkg[k]}`);
+    }
+    // HL-G7-B: `recovery` is UNAUTHENTICATED metadata — it is not covered
+    // by the AEAD, anyone can flip it without touching the ciphertext,
+    // and a missing field means unverified. It is presented exactly that
+    // way, never as proof a rehearsal happened.
+    if (pkg.version === 2) {
+      console.log(`${'recovery (unauthenticated)'.padEnd(14)}: ${pkg.recovery ?? 'unverified'} — not evidence of rehearsal`);
     }
 
   } else {

@@ -52,13 +52,21 @@ export function assertProxyOrigin(rawUrl) {
 }
 
 function assertSignUrl(signUrl, uuid) {
-  const fallback = `https://xumm.app/sign/${uuid}`;
-  if (!signUrl) return fallback;
+  // HL-G5-B: the signing destination is BOUND to the payload. The only
+  // acceptable URLs are the canonical ones for THIS uuid on a canonical
+  // Xaman host — a URL on the right host pointing at a DIFFERENT payload
+  // is a substitution, and is refused like any other forgery.
+  const canonical = SIGN_HOSTS.map((h) => `https://${h}/sign/${uuid}`);
+  if (!signUrl) return canonical[0];
+  if (typeof signUrl !== 'string') throw new Error('payload response carried an invalid signing URL');
   let u;
   try { u = new URL(signUrl); } catch { throw new Error('payload response carried an invalid signing URL'); }
-  const hostOk = SIGN_HOSTS.some((h) => u.hostname === h || u.hostname.endsWith('.' + h));
-  if (u.protocol !== 'https:' || !hostOk) {
-    throw new Error('payload response carried a signing URL on an unexpected origin — refusing to present it');
+  const pathUuid = u.pathname.startsWith('/sign/') ? u.pathname.slice('/sign/'.length) : '';
+  const ok = u.protocol === 'https:' && SIGN_HOSTS.includes(u.hostname)
+    && u.pathname === `/sign/${uuid}` && pathUuid.toLowerCase() === String(uuid).toLowerCase()
+    && !u.search && !u.hash;
+  if (!ok) {
+    throw new Error('payload response carried a signing URL that is not the canonical signing URL for this payload — refusing to present it');
   }
   return signUrl;
 }
@@ -96,22 +104,33 @@ async function call(transport, method, path, { body, capability, timeoutMs = DEF
   }
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
-  let r;
   try {
-    r = await fetch(url, {
-      method, headers, redirect: 'error', signal: ac.signal,
-      body: body ? JSON.stringify(body) : undefined,
-    });
-  } catch (e) {
-    if (e?.name === 'AbortError') throw new Error(`Xaman transport request timed out after ${timeoutMs} ms`);
-    throw new Error('Xaman transport request failed (network error)');
+    let r;
+    try {
+      r = await fetch(url, {
+        method, headers, redirect: 'error', signal: ac.signal,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch (e) {
+      if (e?.name === 'AbortError') throw new Error(`Xaman transport request timed out after ${timeoutMs} ms`);
+      throw new Error('Xaman transport request failed (network error)');
+    }
+    // HL-G5-A: the deadline stays armed until the response BODY has been
+    // fully read and size-checked — a response whose headers arrive
+    // instantly but whose body stalls must still hit the deadline.
+    let j;
+    try {
+      j = await readBoundedJson(r);
+    } catch (e) {
+      if (e?.name === 'AbortError' || ac.signal.aborted) {
+        throw new Error(`Xaman transport request timed out after ${timeoutMs} ms`);
+      }
+      if (/size bound/.test(e.message)) throw e;
+      j = {}; // unparseable body: same treatment as before, callers validate shape
+    }
+    if (!r.ok) throw new Error(`Xaman transport request failed (status ${r.status})`);
+    return j;
   } finally { clearTimeout(timer); }
-  const j = await readBoundedJson(r).catch((e) => {
-    if (/size bound/.test(e.message)) throw e;
-    return {};
-  });
-  if (!r.ok) throw new Error(`Xaman transport request failed (status ${r.status})`);
-  return j;
 }
 
 /**
@@ -137,7 +156,18 @@ export async function createSignPayload(transport, txjson, { network = 'TESTNET'
     });
   }
   if (!j.uuid || !UUID_RE.test(j.uuid)) throw new Error('payload create returned no valid uuid');
-  return { uuid: j.uuid, signUrl: assertSignUrl(j.next?.always || j.signUrl, j.uuid), capability: j.capability || null };
+  let signUrl;
+  try {
+    signUrl = assertSignUrl(j.next?.always || j.signUrl, j.uuid);
+  } catch (e) {
+    // HL-G6-A: the payload EXISTS upstream even though its response
+    // failed validation. A UUID (+ capability, when issued) is already
+    // in hand, so cleanup is attempted before the error propagates —
+    // a refused response must not leave a live sign request behind.
+    await deletePayload(transport, j.uuid, { capability: j.capability || null }).catch(() => {});
+    throw e;
+  }
+  return { uuid: j.uuid, signUrl, capability: j.capability || null };
 }
 
 /** One payload read. Returns the raw payload JSON (meta + response). */

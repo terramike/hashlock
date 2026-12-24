@@ -1,5 +1,10 @@
 # HashLock v2 — Xaman signing (hash-keyed) — SPEC v1.0
 
+**The normative wire format is `docs/WIRE-FORMAT.md`.** Where this spec
+and WIRE-FORMAT.md ever disagree on a constant, field, or encoding,
+WIRE-FORMAT.md governs (it is written from the code the fixtures prove);
+this document explains the design around it.
+
 **Name: HashLock** (Mike, 2026-12-24 — self-explanatory beats clever; the
 file key literally is derived from the hash). One frozen exception: the
 challenge's `MemoType` is the literal string `SigLock`, the working name
@@ -40,7 +45,7 @@ unlock, delivered or not.
   "Fee": "12",
   "LastLedgerSequence": 100000000,
   "Memos": [{ "Memo": {
-      "MemoType":  hex("HashLock"),
+      "MemoType":  hex("SigLock"),
       "MemoData":  hex("HASHLOCK-SELF-V2:" + hex(salt))
   }}]
 }
@@ -62,9 +67,9 @@ unlock, delivered or not.
 ```
 txidBytes = SHA-512Half( 0x54584E00 ‖ signedBlobBytes )     // the XRPL tx id
 fileKey   = HKDF-SHA256( ikm = txidBytes, salt = salt,
-                         info = "siglock-v2-xaman", len = 32 )
+                         info = "hashlock-v2-xaman", len = 32 )
 cipher    = AES-256-GCM, random 12-byte nonce,
-            AAD = "siglock:v2:xaman-hash:<rAddress>"
+            AAD = "hashlock:v2:xaman-hash:<rAddress>"
 ```
 
 ## 4. The txid is a bearer secret
@@ -73,11 +78,15 @@ The txid **is** the key source. Therefore:
 
 - It is **never stored** in the package, a receipt, a log, or a file.
 - It is held in memory only, for the duration of one lock/unlock operation.
-- At unlock it travels exactly one hop: Xaman screen → user → their agent
-  (paste), the same hop a seed would take, except it is single-purpose and
-  worthless for anything except this one file.
-- CLI input only via `$HASHLOCK_UNLOCK_HASH` or an interactive prompt —
-  never a command-line argument (same rule as seeds).
+- At unlock it is entered exactly once, **on the user's own machine**:
+  via the tool's local no-echo prompt, or the local `$HASHLOCK_UNLOCK_HASH`
+  environment variable. It must **never be sent through agent chat or any
+  messaging channel** — a hash sitting in a chat transcript is key
+  material sitting in a transcript. It is single-purpose and worthless
+  for anything except this one file.
+- CLI input only via `$HASHLOCK_UNLOCK_HASH` or the local no-echo
+  prompt — never a command-line argument (same rule as seeds), never
+  chat.
 - Anyone holding a package **and** its txid can open the file. The package
   alone reveals nothing (see §6 for what it does contain).
 
@@ -108,24 +117,51 @@ the derivation, is the boundary.
 ## 5. Flows
 
 ### 5.1 Lock
+0. **Account eligibility is established BEFORE any payload exists**
+   (HL-G2-A). The tool queries the account's live state (`account_info`
+   on the network's public RPC) and refuses — before any Xaman request —
+   unless: the account exists, its live `Sequence` is an integer **> 0**,
+   and its master key is **not disabled**. Regular-key-only accounts
+   (master disabled) are unsupported and rejected with that explanation:
+   the file's key is bound to the master key's signature, so an account
+   that cannot sign with its master key cannot be a HashLock account.
+   The proxy Worker performs the same check server-side before creating
+   a payload.
 1. Agent generates the salt, builds the challenge (§2), creates a Xaman
    payload (`submit:false`, `expire:15`, `force_network` = package network)
    using the user's own Xaman app credentials (§7).
-2. User opens the payload in Xaman (account + network matching the package)
+2. **Pre-sign verification.** Before presenting the signing URL, the tool
+   prints the exact expected challenge summary — account, `AccountSet`,
+   Sequence 0, Fee 12, and the full MemoData string — and instructs the
+   user to compare it against what Xaman displays before signing. What
+   makes this trustworthy: the challenge is constructed from parameters
+   (by the user's own proxy Worker, or by the local tool on the direct
+   path), and the user's comparison in Xaman is against the tool's
+   printed summary — **pre-sign content trust rests on that construction
+   + comparison, not on any relay's say-so**. The signed blob is then
+   verified field-exact after signing (§5.1 step 4).
+   Why the signed challenge cannot be submitted for an eligible account:
+   it pins `Sequence: 0` while the account's live sequence is > 0
+   (step 0), so the ledger would reject it as stale. Nothing can rescue
+   it: adding a `TicketSequence` (or any field) changes the signed
+   bytes and invalidates the signature, and the exact-schema verifier
+   (§5.1 step 4) rejects any extra field regardless.
+3. User opens the payload in Xaman (account + network matching the package)
    and signs. Nothing is submitted; no fee; no account change.
-3. Agent polls for the resolved payload and takes `response.hex`. On this
+4. Agent polls for the resolved payload and takes `response.hex`. On this
    first signing, delivery is the reliable path (2/2 live).
-4. Agent verifies the blob before trusting it — all four checks mandatory:
+5. Agent verifies the blob before trusting it — all four checks mandatory:
    a. every pinned field matches the sent transaction exactly (no mutation);
    b. `SigningPubKey` derives to the account (both key types supported);
    c. the signature verifies over the signing hash;
    d. the recomputed txid equals the platform-reported `txid`.
    Any failure → abort, no package written.
-5. Agent derives the key (§3), encrypts, writes the package (§6). The txid
+6. Agent derives the key (§3), encrypts, writes the package (§6). The txid
    is dropped from memory.
-6. **Rehearsal (OPT-IN, `--rehearsal` — Mike ruled 2026-12-24: streamlined
+7. **Rehearsal (OPT-IN, `--rehearsal` — Mike ruled 2026-12-24: streamlined
    by default, no rehearsal):** agent immediately creates a second,
-   identical payload; user signs again and pastes the displayed hash;
+   identical payload; user signs again and enters the displayed hash at
+   the local no-echo prompt;
    agent compares it (in memory) to the lock hash. Match → the file's
    unlock path is proven before the user relies on it. Mismatch → abort
    and destroy the package. Available for high-value files; never the
@@ -133,10 +169,13 @@ the derivation, is the boundary.
 
 ### 5.2 Unlock
 1. Agent reads the package, rebuilds the challenge byte-identically,
-   creates a payload, user signs in Xaman.
-2. Xaman displays the hash. User pastes it to the agent.
+   creates a payload, and — as at lock — prints the expected challenge
+   summary for the user to compare in Xaman before signing.
+2. Xaman displays the hash. The user enters it **on their own machine**
+   at the tool's local no-echo prompt (or via the local
+   `$HASHLOCK_UNLOCK_HASH` env var) — never through agent chat (§4).
    (If the payload happens to resolve with a blob, the agent extracts the
-   txid itself and the paste is unnecessary — same key either way.)
+   txid itself and the manual entry is unnecessary — same key either way.)
 3. Agent normalizes the hash (trim, uppercase, must be 64 hex chars),
    derives the key, decrypts. GCM authentication is the verdict: success =
    the right key behind the right account signed; failure = clean error,
@@ -151,7 +190,7 @@ the derivation, is the boundary.
 
 ```json
 {
-  "format": "siglock", "version": 2, "mode": "xaman-hash",
+  "format": "hashlock", "version": 2, "mode": "xaman-hash",
   "to": "<rAddress>",
   "network": "TESTNET" | "MAINNET",
   "signingPubKey": "<hex, as returned at lock — public, on-chain data>",
@@ -159,6 +198,12 @@ the derivation, is the boundary.
   "salt": "<base64 16B>", "fileNonce": "<base64 12B>", "fileCt": "<base64>"
 }
 ```
+
+The optional `recovery` field (`"verified"` | `"unverified"`, §5.1
+step 7) is **unauthenticated metadata**: it is not covered by the AEAD,
+anyone can flip it without affecting decryption, and it must never be
+presented as evidence that a rehearsal happened. A package without the
+field is recovery-unverified. See `docs/WIRE-FORMAT.md`.
 
 `signingPubKey` is recorded so unlock can warn *before* signing if the
 account's current key differs from the lock-time key (e.g. a regular-key
@@ -210,7 +255,7 @@ Tangem).
    (b) deterministic signing — verified 8/8 tonight; (c) displaying the tx
    hash after signing — verified 7/7 repeat displays tonight. A future
    Xaman change to any of these can brick v2 files. The lock-time
-   rehearsal (§5.1.6) catches (a)+(b) per-file at lock; (c) is exercised
+   rehearsal (§5.1 step 7) catches (a)+(b) per-file at lock; (c) is exercised
    by the rehearsal's paste step as well.
 2. **Key rotation.** Setting a regular key, disabling the master, or moving
    the account to a different signing key after lock changes the hash →
@@ -219,10 +264,11 @@ Tangem).
 3. **Repeat-delivery jam.** Irrelevant to the hash flow (unlock never
    needs the blob), but recorded: identical-repeat payloads were not
    delivered 0/3 in the live test; first-sign payloads delivered 2/2.
-4. **Hash handling.** A pasted hash in a chat log is key material sitting
-   in a transcript (§4). Agent flows should prefer the prompt/env channel
-   over chat where the platform allows; where chat is the channel, the
-   user should know the paste opens that one file — nothing else, ever.
+4. **Hash handling.** The hash is entered only on the user's own machine
+   — the local no-echo prompt or the local env var (§4). It must never
+   travel through agent chat or any messaging channel: a hash in a chat
+   log is key material sitting in a transcript, and it opens that one
+   file — nothing else, ever.
 
 ## 10. Production build list — ALL DONE 2026-12-23
 

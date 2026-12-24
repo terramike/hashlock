@@ -20,11 +20,16 @@ before trusting it.
 
 ## Security model — who can open your file
 
-**v1 (seed-held, both modes): wallet-exclusive.** The key material is
-derived from a seed or a signature that never leaves the holder's own
-wallet and machine. Nobody else in the flow — no server, no relay, no
-platform — ever sees anything that can open the file. Only your key
-opens it; that sentence belongs to v1.
+**v1 (seed-held, both modes): wallet-exclusive — against third
+parties.** The key material is derived from a seed or a signature that
+never leaves the holder's own wallet and machine. No server, no relay,
+no platform is in the flow at all, and no third party ever sees anything
+that can open the file. One necessary precision for `ecdh` mode:
+exclusivity is against *unauthorized third parties*, not against the
+sender — whoever locks a file *for* you necessarily holds the plaintext
+and generates the file key at lock time. After that moment, only the
+recipient's key opens the package. In `self-sig` mode there is no
+sender; only your key opens it, full stop. That sentence belongs to v1.
 
 **v2 (Xaman-held): wallet-assisted bearer-secret.** The file key is
 derived from the hash of your signed transaction, and that hash is a
@@ -60,13 +65,15 @@ exclusivity is a separate later mode, not a patch to this one.)
 **Lock to someone (`ecdh`)** — the sender knows only the recipient's public
 key + rAddress (the pubkey is public on-chain for any account that has
 signed; an address alone is a one-way hash of it, so the pubkey has to come
-from somewhere). The recipient's Ed25519 key is converted to Curve25519, an
+from somewhere). The sender necessarily knows the plaintext and the file
+key at the moment of locking — "exclusive" above means exclusive against
+everyone *except* that sender and the recipient. The recipient's Ed25519 key is converted to Curve25519, an
 ephemeral X25519 exchange wraps a random file key, and the rAddress is bound
 into the file encryption as authenticated data — a package can't be
 re-pointed at a different address.
 
 **Lock to yourself (`self-sig`)** — a deterministic Ed25519 signature over a
-domain-separated challenge (`SIGLOCK-SELF-V1:` + a per-file salt stored in
+domain-separated challenge (`HASHLOCK-SELF-V1:` + a per-file salt stored in
 the package) is HKDF'd into the file key. No key is stored anywhere;
 re-signing the same challenge re-derives it. v2 adapts this pattern to
 Xaman — keyed on the signed transaction's *hash* instead of the raw
@@ -113,10 +120,24 @@ Full spec: `docs/v2-spec.md`. The short version:
 - An optional **rehearsal** (`--rehearsal`, off by default) signs the
   identical challenge a second time right after locking and compares the
   displayed hash — proof the unlock works, for files that warrant it.
-- `unlock-xaman` recreates the identical payload; you sign and paste the
-  displayed hash. That hash *is* the key material: it is never stored in
-  the package, never logged, and is accepted only via `$HASHLOCK_UNLOCK_HASH`
-  or an interactive prompt — never a CLI argument. Once it has the hash,
+- Before any payload is created, `lock-xaman` checks the account's live
+  state on the network's public RPC: the account must exist, its live
+  sequence must be > 0, and its master key must not be disabled
+  (regular-key-only accounts are unsupported — the file key is bound to
+  the master key's signature). Ineligible accounts are refused before
+  any Xaman request; the proxy Worker runs the same check server-side.
+- Before showing the signing link, the tool prints the exact expected
+  challenge summary (account, `AccountSet`, Sequence 0, Fee 12, the full
+  MemoData string) — compare it against what Xaman displays before you
+  sign. The signed challenge cannot be submitted for an eligible
+  account: it pins Sequence 0 against a live sequence > 0, and adding
+  any field (e.g. a TicketSequence) would invalidate the signature —
+  the tool's exact-schema verifier rejects extra fields regardless.
+- `unlock-xaman` recreates the identical payload; you sign and enter the
+  displayed hash on your own machine. That hash *is* the key material:
+  it is never stored in the package, never logged, and is accepted only
+  via `$HASHLOCK_UNLOCK_HASH` or the local no-echo prompt — never a CLI
+  argument, never agent chat. Once it has the hash,
   the tool deletes the payload, so spent requests don't pile up in your
   Xaman Events.
 - Transport: your own Xaman app credentials, direct or through a

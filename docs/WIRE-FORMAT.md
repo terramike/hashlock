@@ -62,8 +62,15 @@ live. It stays.)
 - Package fields: `format, version, mode, to, network`
   (`"TESTNET"` | `"MAINNET"`, exact case), `signingPubKey` (66-char
   uppercase hex), `filename, size, created, salt (16),
-  fileNonce (12), fileCt (>= 16)`, optional `recovery: "unverified"`
-  (present iff the lock was not rehearsed; HL-08).
+  fileNonce (12), fileCt (>= 16)`, optional `recovery` (HL-08, HL-G7-B).
+- `recovery`, when present, is `"verified"` (a lock-time rehearsal
+  reproduced the hash) or `"unverified"` (no rehearsal). It is
+  **unauthenticated metadata**: it is NOT covered by the AEAD, so anyone
+  can flip it in the package without affecting decryption, and it must
+  never be treated as evidence that a rehearsal happened. A package
+  with no `recovery` field is recovery-unverified. Tools must present
+  it exactly that way (e.g. `recovery (unauthenticated): unverified —
+  not evidence of rehearsal`).
 - The txid is never a package field. It enters the tool only via
   `HASHLOCK_UNLOCK_HASH` or the no-echo local prompt (HL-07).
 

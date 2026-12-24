@@ -34,7 +34,7 @@ const hostile = (name, make, pattern) => test(`HL-06 NEGATIVE: ${name}`, () => {
 hostile('wrong format string', () => ({ ...v2(), format: 'siglock' }), /format must be/);
 hostile('version 3', () => ({ ...v2(), version: 3 }), /version must be/);
 hostile('version as string', () => ({ ...v2(), version: '2' }), /version must be/);
-hostile('unknown mode', () => ({ ...v2(), mode: 'xaman-sig' }), /unknown mode/);
+hostile('unknown mode', () => ({ ...v2(), mode: 'xaman-sig' }), /mode must be exactly one of/);
 hostile('unknown extra field', () => ({ ...v2(), backdoor: 'x' }), /unknown field "backdoor"/);
 hostile('missing salt', () => { const p = v2(); delete p.salt; return p; }, /missing field "salt"/);
 hostile('address with a bad checksum', () => ({ ...v2(), to: recip.address.slice(0, -1) + (recip.address.endsWith('q') ? 'r' : 'q') }), /not a valid rAddress/);
@@ -72,6 +72,12 @@ test('HL-06 NEGATIVE: oversized package text is rejected (cap is injectable for 
   assert.throws(() => parsePackageJson(JSON.stringify(v2()), { maxBytes: 64 }), /size cap/);
   assert.ok(MAX_PACKAGE_JSON_BYTES >= 64 * 1024 * 1024, 'production cap is generous, not a toy');
 });
+
+hostile('HL-G4-A: mode as an ARRAY (template coercion would stringify it to a valid key)',
+  () => ({ ...v2(), mode: ['xaman-hash'] }), /mode must be exactly one of/);
+hostile('HL-G4-A: mode as a number', () => ({ ...v1self(), mode: 0 }), /mode must be exactly one of/);
+hostile('HL-G4-A: mode as an object', () => ({ ...v2(), mode: { toString: () => 'xaman-hash' } }), /mode must be exactly one of/);
+hostile('HL-G4-A: mode missing entirely', () => { const p = v2(); delete p.mode; return p; }, /mode must be exactly one of/);
 
 test('HL-06: v1 packages carry no network field and reject one if added', () => {
   assert.throws(() => validatePackage({ ...v1self(), network: 'TESTNET' }), /unknown field "network"/);

@@ -102,6 +102,14 @@ export function validatePackage(pkg) {
   if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) fail('package must be a JSON object');
   if (pkg.format !== 'hashlock') fail(`format must be "hashlock", got ${JSON.stringify(pkg.format)}`);
   if (pkg.version !== 1 && pkg.version !== 2) fail(`version must be 1 or 2, got ${JSON.stringify(pkg.version)}`);
+  // HL-G4-A: `mode` must be an exact STRING from the known set BEFORE it
+  // is used to build the field-set lookup key. Template interpolation
+  // coerces non-strings — an array ["ecdh"] stringifies to "ecdh" and
+  // would otherwise pass the lookup with a non-string mode.
+  const KNOWN_MODES = ['ecdh', 'self-sig', 'xaman-hash'];
+  if (typeof pkg.mode !== 'string' || !KNOWN_MODES.includes(pkg.mode)) {
+    fail(`mode must be exactly one of ${KNOWN_MODES.map((m) => `"${m}"`).join(', ')}, got ${JSON.stringify(pkg.mode) ?? typeof pkg.mode}`);
+  }
   const key = `${pkg.version}:${pkg.mode}`;
   const fields = FIELD_SETS[key];
   if (!fields) fail(`unknown mode ${JSON.stringify(pkg.mode)} for version ${pkg.version}`);

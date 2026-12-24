@@ -33,6 +33,38 @@ test('HL-07: Ctrl-C aborts the prompt instead of returning a partial secret', as
   await assert.rejects(p, /aborted/);
 });
 
+test('HL-G6-A: EOF mid-entry (stream ends without a newline) rejects with a defined error and restores the terminal', async () => {
+  const input = new FakeTty();
+  const p = readSecretNoEcho({ input, output: sink });
+  input.emit('data', Buffer.from('partial-hash-no-newline'));
+  input.emit('end'); // pipe closed / stdin EOF before the line completed
+  await assert.rejects(p, /input ended before a complete secret was entered \(EOF\)/);
+  assert.deepEqual(input.rawModes, [true, false], 'raw mode restored on the EOF path');
+});
+
+test('HL-G6-A: a stream error mid-entry rejects with a defined error and restores the terminal', async () => {
+  const input = new FakeTty();
+  const p = readSecretNoEcho({ input, output: sink });
+  input.emit('data', Buffer.from('partial'));
+  input.emit('error', new Error('tty exploded'));
+  await assert.rejects(p, /input stream failed while reading the secret: tty exploded/);
+  assert.deepEqual(input.rawModes, [true, false], 'raw mode restored on the error path');
+});
+
+test('HL-G6-A: the prompt promise settles exactly once even when end follows a newline', async () => {
+  const input = new FakeTty();
+  const p = readSecretNoEcho({ input, output: sink });
+  input.emit('data', Buffer.from('abc\n'));
+  assert.equal(await p, 'abc');
+  // After settlement our listeners are gone; late stream events cannot
+  // change the outcome. (A dummy error listener stands in for the
+  // stream's own handling — EventEmitter throws on an unlistened 'error'.)
+  input.on('error', () => {});
+  input.emit('end');
+  input.emit('error', new Error('late error'));
+  assert.equal(await p, 'abc');
+});
+
 test('HL-07: a piped (non-TTY) stdin still yields one line, trimmed', async () => {
   const input = new EventEmitter();
   input.resume = () => input; input.pause = () => input;

@@ -190,7 +190,7 @@ export function keyFromTxid(txidHex, saltBytes) {
 export function lockXaman(plaintext, { address, network, saltBytes, txidHex, signingPubKey, filename = null, recovery = undefined }) {
   const fileKey = keyFromTxid(txidHex, saltBytes);
   const fileNonce = randomBytes(12);
-  const fc = createCipheriv('aes-256-gcm', fileKey, fileNonce);
+  const fc = createCipheriv('aes-256-gcm', fileKey, fileNonce, { authTagLength: 16 });
   fc.setAAD(aadFor(address));
   const fileCt = Buffer.concat([fc.update(plaintext), fc.final(), fc.getAuthTag()]);
   const pkg = {
@@ -214,7 +214,7 @@ export function unlockXaman(pkg, txidHex) {
   }
   const fileKey = keyFromTxid(txidHex, unb64(pkg.salt));
   const fkd = unb64(pkg.fileCt);
-  const fd = createDecipheriv('aes-256-gcm', fileKey, unb64(pkg.fileNonce));
+  const fd = createDecipheriv('aes-256-gcm', fileKey, unb64(pkg.fileNonce), { authTagLength: 16 });
   fd.setAAD(aadFor(pkg.to));
   fd.setAuthTag(fkd.subarray(-16));
   return Buffer.concat([fd.update(fkd.subarray(0, -16)), fd.final()]); // throws on wrong hash

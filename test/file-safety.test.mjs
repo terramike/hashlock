@@ -3,7 +3,8 @@
 // ordering, recovery label) is in cli-e2e.test.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, statSync, writeFileSync, symlinkSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, writeFileSync, symlinkSync, existsSync, readdirSync } from 'node:fs';
+import * as realFs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeFileSafe, assertNotAlias } from '../src/fs-safe.mjs';
@@ -32,10 +33,78 @@ test('HL-08: a failed force write leaves no temp litter and keeps the old file',
   const d = dir();
   const p = join(d, 'out.bin');
   writeFileSafe(p, Buffer.from('original'));
-  // Force-write into a path whose directory vanishes mid-flight is hard to
-  // stage; instead assert the success path leaves exactly one file behind.
   writeFileSafe(p, Buffer.from('updated'), { force: true });
   assert.deepEqual(readFileSync(p, 'utf8'), 'updated');
+  assert.deepEqual(readdirSync(d), ['out.bin'], 'the success path leaves exactly one file behind');
+});
+
+// ---------- HL-G7-A: verified-complete writes, failure-safe publication ----------
+// The fs layer is injectable precisely so these tests can inject REAL
+// short writes and mid-write failures instead of simulating success.
+
+const sabotagedFs = (sabotage) => ({ ...realFs, writeSync: sabotage(realFs.writeSync) });
+
+test('HL-G7-A: short writes are looped until the whole buffer is out', () => {
+  const d = dir();
+  const p = join(d, 'out.bin');
+  let calls = 0;
+  const fs = sabotagedFs((real) => (fd, buf, off, len) => {
+    calls++;
+    return real(fd, buf, off, Math.min(3, len)); // never more than 3 bytes per call
+  });
+  const data = Buffer.from('0123456789abcdef'); // 16 bytes -> at least 6 calls
+  writeFileSafe(p, data, { fs });
+  assert.ok(calls >= 6, `write loop iterated over short writes (${calls} calls)`);
+  assert.deepEqual(readFileSync(p), data);
+});
+
+test('HL-G7-A: a mid-write failure in force mode preserves the destination and removes the temp file', () => {
+  const d = dir();
+  const p = join(d, 'out.bin');
+  writeFileSafe(p, Buffer.from('original'));
+  const unlinked = [];
+  let calls = 0;
+  const fs = {
+    ...realFs,
+    writeSync: (fd, buf, off, len) => {
+      calls++;
+      if (calls === 2) throw new Error('ENOSPC: simulated mid-write failure');
+      return realFs.writeSync(fd, buf, off, Math.min(4, len));
+    },
+    unlinkSync: (path) => { unlinked.push(path); return realFs.unlinkSync(path); },
+  };
+  assert.throws(
+    () => writeFileSafe(p, Buffer.from('replacement-data-that-is-long'), { force: true, fs }),
+    /ENOSPC/,
+  );
+  assert.equal(readFileSync(p, 'utf8'), 'original', 'the previous destination is byte-for-byte intact');
+  assert.equal(unlinked.length, 1, 'the incomplete temp file was unlinked');
+  assert.match(unlinked[0], /\.tmp-/, 'the unlinked path is the temp sibling');
+  assert.deepEqual(readdirSync(d), ['out.bin'], 'no temp litter remains in the directory');
+});
+
+test('HL-G7-A: a mid-write failure in exclusive mode removes the partial file it created', () => {
+  const d = dir();
+  const p = join(d, 'out.bin');
+  let calls = 0;
+  const fs = {
+    ...realFs,
+    writeSync: (fd, buf, off, len) => {
+      calls++;
+      if (calls === 2) throw new Error('EIO: simulated mid-write failure');
+      return realFs.writeSync(fd, buf, off, Math.min(4, len));
+    },
+  };
+  assert.throws(() => writeFileSafe(p, Buffer.from('a-long-enough-payload'), { fs }), /EIO/);
+  assert.equal(existsSync(p), false, 'no truncated output remains at the destination');
+});
+
+test('HL-G7-A: a zero-progress write is an error, not a silent truncation', () => {
+  const d = dir();
+  const p = join(d, 'out.bin');
+  const fs = sabotagedFs(() => () => 0);
+  assert.throws(() => writeFileSafe(p, Buffer.from('data'), { fs }), /short write/);
+  assert.equal(existsSync(p), false);
 });
 
 test('HL-08: input/output alias is refused, including through a symlink', () => {

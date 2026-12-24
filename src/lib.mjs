@@ -139,11 +139,11 @@ export function lockToAddress(plaintext, { recipientPubKey, to, filename = null 
   const shared = x25519.getSharedSecret(ephPriv, recipU);
   const wrapKey = Buffer.from(hkdfSync('sha256', Buffer.from(shared), salt, HKDF_WRAP, 32));
   const wrapNonce = randomBytes(12);
-  const wc = createCipheriv('aes-256-gcm', wrapKey, wrapNonce);
+  const wc = createCipheriv('aes-256-gcm', wrapKey, wrapNonce, { authTagLength: 16 });
   const wrappedKey = Buffer.concat([wc.update(fileKey), wc.final(), wc.getAuthTag()]);
 
   const fileNonce = randomBytes(12);
-  const fc = createCipheriv('aes-256-gcm', fileKey, fileNonce);
+  const fc = createCipheriv('aes-256-gcm', fileKey, fileNonce, { authTagLength: 16 });
   fc.setAAD(aadFor('ecdh', to));
   const fileCt = Buffer.concat([fc.update(plaintext), fc.final(), fc.getAuthTag()]);
 
@@ -165,7 +165,7 @@ export function lockSelf(plaintext, wallet, { filename = null } = {}) {
   const fileKey = Buffer.from(hkdfSync('sha256', Buffer.from(sig), salt, HKDF_SELF, 32));
 
   const fileNonce = randomBytes(12);
-  const fc = createCipheriv('aes-256-gcm', fileKey, fileNonce);
+  const fc = createCipheriv('aes-256-gcm', fileKey, fileNonce, { authTagLength: 16 });
   fc.setAAD(aadFor('self-sig', wallet.address));
   const fileCt = Buffer.concat([fc.update(plaintext), fc.final(), fc.getAuthTag()]);
 
@@ -192,7 +192,7 @@ export function unlock(pkg, wallet) {
     const shared = x25519.getSharedSecret(myUpriv, unb64(pkg.ephPub));
     const wrapKey = Buffer.from(hkdfSync('sha256', Buffer.from(shared), unb64(pkg.salt), HKDF_WRAP, 32));
     const wkd = unb64(pkg.wrappedKey);
-    const wd = createDecipheriv('aes-256-gcm', wrapKey, unb64(pkg.wrapNonce));
+    const wd = createDecipheriv('aes-256-gcm', wrapKey, unb64(pkg.wrapNonce), { authTagLength: 16 });
     wd.setAuthTag(wkd.subarray(-16));
     fileKey = Buffer.concat([wd.update(wkd.subarray(0, -16)), wd.final()]); // throws if wrong wallet
   } else if (pkg.mode === 'self-sig') {
@@ -205,7 +205,7 @@ export function unlock(pkg, wallet) {
   }
 
   const fkd = unb64(pkg.fileCt);
-  const fd = createDecipheriv('aes-256-gcm', fileKey, unb64(pkg.fileNonce));
+  const fd = createDecipheriv('aes-256-gcm', fileKey, unb64(pkg.fileNonce), { authTagLength: 16 });
   fd.setAAD(aadFor(pkg.mode, pkg.to)); // address + mode are bound in — re-pointing the package fails here
   fd.setAuthTag(fkd.subarray(-16));
   return Buffer.concat([fd.update(fkd.subarray(0, -16)), fd.final()]);

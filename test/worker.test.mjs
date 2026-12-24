@@ -31,8 +31,14 @@ const req = (method, path, { token = ENV.TEST_TOKEN, capability, body } = {}) =>
   },
   body: body ? JSON.stringify(body) : undefined,
 });
-const createOk = (t) => stubUpstream(t, async () => new Response(
-  JSON.stringify({ uuid: UUID, next: { always: `https://xumm.app/sign/${UUID}` } }), { status: 200 }));
+const isRpcCall = (url, init) => String(url).includes('rippletest') || String(url).includes('xrplcluster')
+  || String(init?.body || '').includes('account_info');
+const rpcOkResponse = () => new Response(
+  JSON.stringify({ result: { account_data: { Account: ACCOUNT, Sequence: 749006, Flags: 0 } } }), { status: 200 });
+const payloadCalls = (calls) => calls.filter((c) => String(c.url).includes('xaman.app'));
+const createOk = (t) => stubUpstream(t, async (url, init) => isRpcCall(url, init)
+  ? rpcOkResponse()
+  : new Response(JSON.stringify({ uuid: UUID, next: { always: `https://xumm.app/sign/${UUID}` } }), { status: 200 }));
 
 test('HL-05: the Worker rejects arbitrary txjson — it builds the challenge itself', async (t) => {
   stubUpstream(t, async () => { throw new Error('upstream must not be called'); });
@@ -63,8 +69,8 @@ test('HL-05: a valid create makes the Worker build the pinned challenge, sign-on
   const j = await r.json();
   assert.equal(j.uuid, UUID);
   assert.ok(j.capability && /^[0-9a-f]{64}$/.test(j.capability), 'create returns an HMAC capability');
-  assert.equal(calls.length, 1);
-  const sent = JSON.parse(calls[0].init.body);
+  assert.equal(payloadCalls(calls).length, 1, 'exactly one upstream payload create (after the eligibility RPC)');
+  const sent = JSON.parse(payloadCalls(calls)[0].init.body);
   assert.equal(sent.options.submit, false);
   assert.equal(sent.options.force_network, 'TESTNET');
   assert.equal(sent.options.expire, 15);
@@ -85,13 +91,15 @@ test('HL-05: MAINNET is refused by default and allowed only with ALLOW_MAINNET=1
     { ...ENV, ALLOW_MAINNET: '1' },
   );
   assert.equal(allowed.status, 200);
-  assert.equal(JSON.parse(calls[0].init.body).options.force_network, 'MAINNET');
+  assert.equal(JSON.parse(payloadCalls(calls)[0].init.body).options.force_network, 'MAINNET');
 });
 
 test('HL-05: GET/DELETE require the per-payload capability — agent token alone is not enough', async (t) => {
-  stubUpstream(t, async (url, init) => init.method === 'POST'
-    ? new Response(JSON.stringify({ uuid: UUID, next: { always: `https://xumm.app/sign/${UUID}` } }), { status: 200 })
-    : new Response(JSON.stringify({ meta: { signed: true } }), { status: 200 }));
+  stubUpstream(t, async (url, init) => isRpcCall(url, init)
+    ? rpcOkResponse()
+    : init.method === 'POST'
+      ? new Response(JSON.stringify({ uuid: UUID, next: { always: `https://xumm.app/sign/${UUID}` } }), { status: 200 })
+      : new Response(JSON.stringify({ meta: { signed: true } }), { status: 200 }));
   const created = await (await worker.fetch(req('POST', '/create', { body: { account: ACCOUNT, saltHex: SALT_HEX } }), ENV)).json();
   const noCap = await worker.fetch(req('GET', `/result/${UUID}`), ENV);
   assert.equal(noCap.status, 403);
@@ -109,6 +117,119 @@ test('HL-05: the agent gate token is required for every route', async (t) => {
   createOk(t);
   const r = await worker.fetch(req('POST', '/create', { token: null, body: { account: ACCOUNT, saltHex: SALT_HEX } }), ENV);
   assert.equal(r.status, 401);
+});
+
+// ---------- HL-G2-A: server-side eligibility ----------
+
+const rpcStub = (t, result) => stubUpstream(t, async (url, init) => isRpcCall(url, init)
+  ? new Response(JSON.stringify({ result }), { status: 200 })
+  : new Response(JSON.stringify({ uuid: UUID, next: { always: `https://xumm.app/sign/${UUID}` } }), { status: 200 }));
+
+test('HL-G2-A worker: a nonexistent account is refused before any payload is created', async (t) => {
+  const calls = rpcStub(t, { error: 'actNotFound' });
+  const r = await worker.fetch(req('POST', '/create', { body: { account: ACCOUNT, saltHex: SALT_HEX } }), ENV);
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /does not exist on TESTNET/);
+  assert.equal(payloadCalls(calls).length, 0, 'no upstream payload create for an ineligible account');
+});
+
+test('HL-G2-A worker: sequence 0 and master-disabled accounts are refused with reasons', async () => {
+  // (fresh stubs per case via direct fetch replacement)
+  const original = globalThis.fetch;
+  try {
+    for (const [accountData, pattern] of [
+      [{ Account: ACCOUNT, Sequence: 0, Flags: 0 }, /live sequence > 0/],
+      [{ Account: ACCOUNT, Sequence: 5, Flags: 0x00100000 }, /regular-key-only accounts are unsupported/],
+    ]) {
+      globalThis.fetch = async (url, init) => isRpcCall(url, init)
+        ? new Response(JSON.stringify({ result: { account_data: accountData } }), { status: 200 })
+        : new Response(JSON.stringify({ uuid: UUID, next: { always: 'x' } }), { status: 200 });
+      const r = await worker.fetch(req('POST', '/create', { body: { account: ACCOUNT, saltHex: SALT_HEX } }), ENV);
+      assert.equal(r.status, 400);
+      assert.match((await r.json()).error, pattern);
+    }
+  } finally { globalThis.fetch = original; }
+});
+
+test('HL-G2-A worker: an unreachable eligibility RPC fails closed (502), no payload created', async (t) => {
+  const calls = stubUpstream(t, async (url, init) => {
+    if (isRpcCall(url, init)) throw new Error('connection refused');
+    return new Response(JSON.stringify({ uuid: UUID }), { status: 200 });
+  });
+  const r = await worker.fetch(req('POST', '/create', { body: { account: ACCOUNT, saltHex: SALT_HEX } }), ENV);
+  assert.equal(r.status, 502);
+  assert.equal(payloadCalls(calls).length, 0);
+});
+
+// ---------- HL-G5-C: Worker boundary hygiene ----------
+
+test('HL-G5-C worker: an oversize body is refused (413) before parsing or upstream calls', async (t) => {
+  const calls = createOk(t);
+  const r = await worker.fetch(req('POST', '/create', {
+    body: { account: ACCOUNT, saltHex: SALT_HEX, pad: 'x'.repeat(4096) },
+  }), ENV);
+  assert.equal(r.status, 413);
+  assert.equal(calls.length, 0, 'oversize body rejected before any upstream call');
+});
+
+test('HL-G5-C worker: a streamed oversize body (no Content-Length) is refused during the read', async (t) => {
+  const calls = createOk(t);
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"account":"'));
+      controller.enqueue(new TextEncoder().encode('x'.repeat(4096)));
+      controller.enqueue(new TextEncoder().encode('"}'));
+      controller.close();
+    },
+  });
+  const request = new Request('https://proxy.example/create', {
+    method: 'POST',
+    headers: { 'X-Test-Token': ENV.TEST_TOKEN, 'Content-Type': 'application/json' },
+    body: stream,
+    duplex: 'half',
+  });
+  assert.equal(request.headers.get('content-length'), null, 'precondition: no declared length');
+  const r = await worker.fetch(request, ENV);
+  assert.equal(r.status, 413);
+  assert.equal(calls.length, 0);
+});
+
+test('HL-G5-C worker: non-string fields are rejected, never regex-coerced', async (t) => {
+  createOk(t);
+  for (const body of [
+    { account: 12345, saltHex: SALT_HEX },
+    { account: ACCOUNT, saltHex: [SALT_HEX] }, // String([x]) === x would pass a bare regex test
+    { account: ACCOUNT, saltHex: SALT_HEX, network: 42 },
+    { account: [ACCOUNT], saltHex: SALT_HEX },
+  ]) {
+    const r = await worker.fetch(req('POST', '/create', { body }), ENV);
+    assert.equal(r.status, 400, JSON.stringify(body));
+  }
+});
+
+test('HL-G5-C worker: upstream calls refuse redirects and carry an abort deadline', async (t) => {
+  const calls = createOk(t);
+  const r = await worker.fetch(req('POST', '/create', { body: { account: ACCOUNT, saltHex: SALT_HEX } }), ENV);
+  assert.equal(r.status, 200);
+  assert.ok(calls.length >= 2, 'eligibility RPC + payload create both went upstream');
+  for (const c of calls) {
+    assert.equal(c.init.redirect, 'error', 'upstream redirects must be refused');
+    assert.ok(c.init.signal instanceof AbortSignal, 'upstream calls must carry an abortable deadline');
+  }
+});
+
+test('HL-G5-C worker: responses carrying payload material are Cache-Control: no-store', async (t) => {
+  stubUpstream(t, async (url, init) => isRpcCall(url, init)
+    ? rpcOkResponse()
+    : init.method === 'POST'
+      ? new Response(JSON.stringify({ uuid: UUID, next: { always: `https://xumm.app/sign/${UUID}` } }), { status: 200 })
+      : new Response(JSON.stringify({ meta: { signed: true }, response: { hex: 'ABCD' } }), { status: 200 }));
+  const created = await worker.fetch(req('POST', '/create', { body: { account: ACCOUNT, saltHex: SALT_HEX } }), ENV);
+  assert.equal(created.headers.get('Cache-Control'), 'no-store');
+  const { capability } = await created.json();
+  const got = await worker.fetch(req('GET', `/result/${UUID}`, { capability }), ENV);
+  assert.equal(got.status, 200);
+  assert.equal(got.headers.get('Cache-Control'), 'no-store', 'the signed-blob response must not be cached');
 });
 
 // ---------- client side ----------
@@ -140,7 +261,64 @@ test('HL-05 client: the capability is presented on GET and DELETE', async (t) =>
 test('HL-05 client: a signing URL on an unexpected origin is refused', async (t) => {
   stubUpstream(t, async () => new Response(
     JSON.stringify({ uuid: UUID, signUrl: 'https://evil.example/sign/x', capability: 'c' }), { status: 200 }));
-  await assert.rejects(createSignPayload(proxyTransport, null, { challenge: CH }), /unexpected origin/);
+  await assert.rejects(createSignPayload(proxyTransport, null, { challenge: CH }), /not the canonical signing URL/);
+});
+
+test('HL-G5-B client: a signing URL on the RIGHT host for the WRONG payload is refused', async (t) => {
+  const OTHER = '123e4567-e89b-42d3-a456-426614174999';
+  stubUpstream(t, async () => new Response(
+    JSON.stringify({ uuid: UUID, signUrl: `https://xumm.app/sign/${OTHER}`, capability: 'c' }), { status: 200 }));
+  await assert.rejects(createSignPayload(proxyTransport, null, { challenge: CH }), /not the canonical signing URL/);
+});
+
+test('HL-G5-B client: the xaman.app host alias passes when the path is this payload', async (t) => {
+  stubUpstream(t, async () => new Response(
+    JSON.stringify({ uuid: UUID, signUrl: `https://xaman.app/sign/${UUID}`, capability: 'c' }), { status: 200 }));
+  const p = await createSignPayload(proxyTransport, null, { challenge: CH });
+  assert.equal(p.signUrl, `https://xaman.app/sign/${UUID}`);
+});
+
+test('HL-G5-B client: a signing URL with extra path or query is refused', async (t) => {
+  for (const signUrl of [`https://xumm.app/sign/${UUID}/extra`, `https://xumm.app/sign/${UUID}?next=evil`, `https://xumm.app.evil.example/sign/${UUID}`]) {
+    stubUpstream(t, async () => new Response(JSON.stringify({ uuid: UUID, signUrl, capability: 'c' }), { status: 200 }));
+    await assert.rejects(createSignPayload(proxyTransport, null, { challenge: CH }), /not the canonical signing URL/, signUrl);
+  }
+});
+
+test('HL-G5-A client: the deadline covers a STALLED BODY, not just stalled headers', async (t) => {
+  stubUpstream(t, async (url, init) => {
+    // Headers are available immediately; the body never delivers a byte.
+    const stream = new ReadableStream({
+      start(controller) {
+        init.signal.addEventListener('abort', () => {
+          const e = new Error('aborted'); e.name = 'AbortError';
+          try { controller.error(e); } catch { /* already closed */ }
+        });
+      },
+    });
+    return new Response(stream, { status: 200, headers: { 'Content-Type': 'application/json' } });
+  });
+  const started = Date.now();
+  await assert.rejects(
+    createSignPayload(proxyTransport, null, { challenge: CH, timeoutMs: 80 }),
+    /timed out after 80 ms/,
+  );
+  assert.ok(Date.now() - started < 5000, 'the body stall hit the deadline, not a hang');
+});
+
+test('HL-G6-A client: when create-response validation fails, the live payload is deleted before the error propagates', async (t) => {
+  const methods = [];
+  stubUpstream(t, async (url, init) => {
+    methods.push(init.method);
+    if (init.method === 'POST') {
+      return new Response(JSON.stringify({
+        uuid: UUID, signUrl: 'https://evil.example/sign/x', capability: 'cap-9',
+      }), { status: 200 });
+    }
+    return new Response('{}', { status: 200 });
+  });
+  await assert.rejects(createSignPayload(proxyTransport, null, { challenge: CH }), /not the canonical signing URL/);
+  assert.deepEqual(methods, ['POST', 'DELETE'], 'cleanup DELETE followed the refused create');
 });
 
 test('HL-05 client: requests carry an abortable deadline that actually fires', async (t) => {
