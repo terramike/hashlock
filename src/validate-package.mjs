@@ -145,8 +145,14 @@ export function validatePackage(pkg) {
     if (pkg.network !== 'TESTNET' && pkg.network !== 'MAINNET') {
       fail(`field "network" must be exactly "TESTNET" or "MAINNET", got ${JSON.stringify(pkg.network)}`);
     }
-    if (typeof pkg.signingPubKey !== 'string' || !/^(ED|02|03)[0-9A-Fa-f]{64}$/i.test(pkg.signingPubKey)) {
-      fail('field "signingPubKey" must be a 33-byte XRPL public key in hex (ED… / 02… / 03…)');
+    // Amendment A2: null is allowed — it means "not recorded". The
+    // browser lock flow cannot always learn the key: an account that
+    // has only ever signed off-ledger has no transaction on the
+    // ledger to read it from. The field plays no role in key
+    // derivation or decryption; the CLI always records the real key
+    // from the verified signed blob.
+    if (pkg.signingPubKey !== null && (typeof pkg.signingPubKey !== 'string' || !/^(ED|02|03)[0-9A-Fa-f]{64}$/i.test(pkg.signingPubKey))) {
+      fail('field "signingPubKey" must be null or a 33-byte XRPL public key in hex (ED… / 02… / 03…)');
     }
     if (pkg.challengeLls !== undefined && (!Number.isSafeInteger(pkg.challengeLls) || pkg.challengeLls < 1 || pkg.challengeLls > 4294967295)) {
       fail('field "challengeLls" must be an integer in 1..4294967295');

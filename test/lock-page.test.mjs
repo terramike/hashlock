@@ -82,3 +82,15 @@ test('both hash fields are masked by default (a screenshot must not leak the key
   assert.match(html, /<input type="password" id="hash1"/);
   assert.match(html, /<input type="password" id="hash2"/);
 });
+
+test('Amendment A2: a failed pubkey lookup yields null, and a null-key package validates + opens', async () => {
+  const errFetch = async () => ({ ok: false, json: async () => ({ error: 'no signed transaction found' }) });
+  const pub = await hlFetchSigningPubKey('https://proxy.example', 'tok', ADDR, 'MAINNET', errFetch);
+  assert.equal(pub, null);
+  const pkg = await hashlockLock({
+    plaintext: new TextEncoder().encode('a2'), txidHex: TXID, saltBytes: hlSaltFromHex(SALT_HEX),
+    address: ADDR, network: 'MAINNET', signingPubKey: null, filename: 'a2.txt', recovery: 'verified',
+  }, webcrypto);
+  assert.equal(pkg.signingPubKey, null);
+  assert.equal(validatePackage(pkg).signingPubKey, null);
+});

@@ -55,3 +55,14 @@ test('A1: the validator rejects malformed challengeLls values', () => {
     assert.throws(() => validatePackage({ ...pkg, challengeLls: bad }), /challengeLls/, String(bad));
   }
 });
+
+test('Amendment A2: signingPubKey may be null (not recorded); garbage still fails', () => {
+  const pkg = lockXaman(Buffer.from('a2'), {
+    address: ACCOUNT, network: 'MAINNET', saltBytes: SALT, txidHex: TXID, signingPubKey: null,
+  });
+  assert.equal(pkg.signingPubKey, null);
+  assert.equal(validatePackage(pkg).signingPubKey, null);
+  assert.deepEqual(unlockXaman(pkg, TXID), Buffer.from('a2'));
+  assert.throws(() => validatePackage({ ...pkg, signingPubKey: 'ZZZ' }), /signingPubKey/);
+  assert.throws(() => validatePackage({ ...pkg, signingPubKey: undefined }), /signingPubKey|missing/);
+});

@@ -61,7 +61,7 @@ live. It stays.)
 - AAD: `hashlock:v2:xaman-hash:<rAddress>`.
 - Package fields: `format, version, mode, to, network`
   (`"TESTNET"` | `"MAINNET"`, exact case), `signingPubKey` (66-char
-  uppercase hex), `filename, size, created, salt (16),
+  uppercase hex, or `null` — Amendment A2), `filename, size, created, salt (16),
   fileNonce (12), fileCt (>= 16)`, optional `recovery` (HL-08, HL-G7-B).
 - `recovery`, when present, is `"verified"` (a lock-time rehearsal
   reproduced the hash) or `"unverified"` (no rehearsal). It is
@@ -102,6 +102,23 @@ Effective for new locks from this amendment:
 - The proxy accepts an optional `lls` in the create body (validated
   the same way) so unlocks of legacy packages build the legacy
   challenge server-side; absent means the new value.
+
+## Amendment A2 — signingPubKey may be null (2026-12-24, production)
+
+`signingPubKey` is recorded evidence only: it plays no role in key
+derivation, the AAD, or decryption, and no unlock path consumes it.
+The browser lock flow reads it from the account's most recent ledger
+transaction — but an account that has only ever signed off-ledger
+(exactly what HashLock asks of it) has no transaction to read from,
+and requiring the field made such accounts unable to lock from the
+browser at all. Effective from this amendment:
+
+- The field remains REQUIRED and present in every v2 package, but
+  its value may be `null`, meaning "not recorded".
+- The validator accepts `null` or a well-formed 66-char key; any
+  other value remains invalid.
+- The CLI is unaffected: it reads the key from the verified signed
+  blob and always records the real value.
 
 No other wire element changes: MemoType, domain strings, HKDF inputs,
 AAD and field set are untouched, and pre-amendment packages remain

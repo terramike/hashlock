@@ -317,20 +317,24 @@ async function hashlockUnlockBytes(pkg, txidHex, subtle) {
    account's most recent ledger transaction (public data). Browsers
    cannot call the public XRPL RPC directly — its CORS preflight
    fails — so the proxy, the one server this page talks to, reads it.
-   The CLI records the same field from the verified signed blob; here
-   it is best-effort and used only for the unlock-time key-change
-   warning. */
+   BEST-EFFORT BY DESIGN: an account that has only ever signed
+   off-ledger (exactly what HashLock asks of it) has no transaction
+   on the ledger to read the key from, so the lookup can fail — and
+   that must never block a lock. The field is recorded evidence
+   only; it plays no role in the encryption. On any failure this
+   returns null and the package records "not recorded". The CLI,
+   which sees the signed blob itself, always records the real key. */
 async function hlFetchSigningPubKey(proxyBaseUrl, token, account, network, fetchFn) {
-  const r = await fetchFn(proxyBaseUrl + '/pubkey', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Test-Token': token },
-    body: JSON.stringify({ account, network }),
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok || typeof j.signingPubKey !== 'string') {
-    throw new Error(j.error || 'NO_PUBKEY');
-  }
-  return j.signingPubKey;
+  try {
+    const r = await fetchFn(proxyBaseUrl + '/pubkey', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Test-Token': token },
+      body: JSON.stringify({ account, network }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || typeof j.signingPubKey !== 'string') return null;
+    return j.signingPubKey;
+  } catch { return null; }
 }
 
 /* ---- UI wiring (skipped when this script is loaded headlessly for tests) ---- */
@@ -485,9 +489,7 @@ if (typeof document !== 'undefined' && document.getElementById) {
       vault.classList.remove('working'); denied(); vaultSay('SOMETHING WENT WRONG');
       say('status2', e.message === 'BAD_KEY'
         ? "That hash isn't complete — it should be exactly 64 letters and numbers, copied in full from Xaman."
-        : e.message === 'NO_PUBKEY'
-          ? "The proxy couldn't read your account's public key from the ledger. Check the account and network, then try again."
-          : 'Locking failed: ' + e.message, 'err');
+        : 'Locking failed: ' + e.message, 'err');
     }
     $('sealBtn').disabled = false;
   });
