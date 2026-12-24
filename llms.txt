@@ -1,0 +1,33 @@
+# HashLock
+
+> Lock a file to an XRPL rAddress. v1: seed-held Ed25519 wallets
+> (wallet-exclusive). v2: Xaman-held accounts — sign a pinned,
+> never-submitted AccountSet in Xaman; the signed transaction's hash
+> becomes the file key (wallet-assisted bearer-secret lock: package
+> + hash opens the file; see the security model before trusting it).
+
+## Use it in a browser (no install)
+
+- [Lock a file](https://terramike.github.io/hashlock/lock.html): needs a HashLock proxy (address + token) and a Xaman account. File is encrypted in the page; the proxy only creates sign requests.
+- [Open a locked file](https://terramike.github.io/hashlock/unlock.html): needs the .hashlock.json package and the 64-char hash ("key"). Single self-contained page, no network calls.
+
+## Use it from the command line
+
+- Repo: https://github.com/terramike/hashlock (Node >= 20, `npm install`, `npm test`)
+- `node src/cli.mjs gen|lock|unlock|info` (v1), `lock-xaman|unlock-xaman` (v2)
+- Setup (Xaman app keys, direct or proxy Worker, mainnet gates): https://github.com/terramike/hashlock/blob/main/docs/SETUP-V2.md
+
+## Docs
+
+- [README](https://github.com/terramike/hashlock/blob/main/README.md): security model, modes, limits, status
+- [Wiki](https://github.com/terramike/hashlock/wiki): walkthroughs for humans and for agents
+- [AGENTS.md](https://github.com/terramike/hashlock/blob/main/AGENTS.md): binding rules for AI agents — above all: the unlock hash never passes through an agent or a chat
+- [Wire format](https://github.com/terramike/hashlock/blob/main/docs/WIRE-FORMAT.md): frozen constants, Amendment A1
+- [v2 spec](https://github.com/terramike/hashlock/blob/main/docs/v2-spec.md)
+
+## Key facts
+
+- Crypto: AES-256-GCM, HKDF-SHA256 (info "hashlock-v2-xaman"), AAD binds the rAddress.
+- The hash is a bearer secret: never stored in the package, never logged, entered only locally.
+- Mainnet is gated twice: ALLOW_MAINNET=1 on the proxy and HASHLOCK_ALLOW_MAINNET=1 + --network MAINNET on the client.
+- Audited by SOL (2026-12-24): source closure approved; live on mainnet since 2026-12-24.

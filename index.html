@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HashLock — lock a file to a wallet</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    margin: 0; min-height: 100vh; display: flex; align-items: flex-start; justify-content: center;
+    background: radial-gradient(1200px 800px at 50% -10%, #1b2a44 0%, #0b111e 55%, #070b13 100%);
+    color: #eef2f7; padding: 36px 16px 56px; text-align: center;
+  }
+  .wrap { width: 100%; max-width: 540px; }
+  h1 { font-size: 34px; margin: 0 0 6px; letter-spacing: 0.3px; }
+  .sub { margin: 0 auto 6px; max-width: 46ch; opacity: 0.9; line-height: 1.55; font-size: 17px; }
+  .vaultbox { width: min(250px, 66vw); margin: 14px auto 4px; }
+  .btns { display: grid; gap: 12px; margin: 22px auto 0; max-width: 420px; }
+  a.btn {
+    display: block; padding: 16px; border-radius: 12px; text-decoration: none; color: #fff;
+    background: #2f7df6; font-size: 18px; font-weight: 700;
+  }
+  a.btn small { display: block; font-weight: 500; font-size: 13.5px; opacity: 0.85; margin-top: 3px; }
+  a.btn.green { background: #1e9e62; }
+  .links { margin-top: 26px; font-size: 14.5px; line-height: 2; }
+  a { color: #6db3ff; }
+  .foot { margin-top: 22px; font-size: 13px; opacity: 0.7; line-height: 1.6; }
+</style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="vaultbox" aria-hidden="true">
+      <svg viewBox="0 0 300 300" width="100%">
+        <defs>
+          <radialGradient id="metal" cx="40%" cy="34%" r="80%">
+            <stop offset="0%" stop-color="#5a6c86"/><stop offset="56%" stop-color="#39485e"/>
+            <stop offset="100%" stop-color="#1d2735"/>
+          </radialGradient>
+          <clipPath id="clipAll"><circle cx="150" cy="150" r="116"/></clipPath>
+        </defs>
+        <circle cx="150" cy="150" r="147" fill="#0d141f" stroke="#3a4a61" stroke-width="2"/>
+        <circle cx="150" cy="150" r="128" fill="none" stroke="#57b6ff" stroke-width="7"
+                stroke-dasharray="26 14" stroke-dashoffset="20" opacity="0.8"/>
+        <circle cx="150" cy="150" r="116" fill="url(#metal)"/>
+        <g clip-path="url(#clipAll)" stroke="#141d2b" stroke-width="21" stroke-linecap="square">
+          <line x1="86" y1="86" x2="214" y2="214"/><line x1="214" y1="86" x2="86" y2="214"/>
+        </g>
+        <g clip-path="url(#clipAll)" stroke="#7d92ad" stroke-width="3.5" opacity="0.55">
+          <line x1="86" y1="86" x2="214" y2="214"/><line x1="214" y1="86" x2="86" y2="214"/>
+        </g>
+        <circle cx="150" cy="150" r="17" fill="#101927" stroke="#7d92ad" stroke-width="2.5"/>
+        <circle cx="150" cy="150" r="5.5" fill="#57b6ff"/>
+      </svg>
+    </div>
+    <h1>HashLock</h1>
+    <p class="sub">Lock a file so it can only be opened with an <strong>XRPL wallet</strong>.
+      Sign in Xaman — the signature's hash becomes the key. No passwords, no accounts,
+      nothing stored anywhere.</p>
+    <div class="btns">
+      <a class="btn" href="lock.html">🔒 Lock a file<small>you need: a Xaman wallet + a proxy link from whoever runs it</small></a>
+      <a class="btn green" href="unlock.html">🔓 Open a locked file<small>you need: the locked file + the key the sender gave you</small></a>
+    </div>
+    <p class="links">
+      <a href="https://github.com/terramike/hashlock">The code &amp; command-line tool (GitHub)</a><br>
+      <a href="https://github.com/terramike/hashlock/wiki">Guides for humans — and for agents</a>
+    </p>
+    <p class="foot">Everything runs on your own device. The unlock page talks to no one at all;
+      the lock page talks only to the proxy you name and the public XRP Ledger.
+      HashLock v2 is a wallet-assisted bearer-secret lock — the
+      <a href="https://github.com/terramike/hashlock#security-model--who-can-open-your-file">security model</a>
+      says exactly what that means.</p>
+  </main>
+</body>
+</html>
