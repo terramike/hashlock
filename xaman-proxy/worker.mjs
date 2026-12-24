@@ -31,7 +31,9 @@
 // served Cache-Control: no-store.
 //
 // The challenge the Worker builds (must byte-match src/lib-v2.mjs):
-//   AccountSet, Sequence 0, Fee "12", LastLedgerSequence 100000000, one
+//   AccountSet, Sequence 0, Fee "12", LastLedgerSequence 4294967295
+//   (amendment A1; the client may pin the legacy 100000000 when an
+//   unlock targets a pre-amendment package), one
 //   Memo { MemoType: hex("SigLock") [frozen wire constant],
 //          MemoData: hex("HASHLOCK-SELF-V2:" + saltHex) }.
 //   No Flags field (Xaman rejects it on AccountSet, error 622).
@@ -61,13 +63,19 @@ const LSF_DISABLE_MASTER = 0x00100000; // AccountRoot flag lsfDisableMasterKey
 const te = new TextEncoder();
 const hexOf = (s) => [...te.encode(s)].map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
 
-export function buildChallenge(account, saltHex) {
+// Keep in sync with src/lib-v2.mjs (CHALLENGE_LLS / LEGACY_CHALLENGE_LLS,
+// amendment A1): new challenges use the uint32 maximum; the client pins
+// the legacy value explicitly when an unlock targets a pre-amendment
+// package.
+const CHALLENGE_LLS = 4294967295;
+
+export function buildChallenge(account, saltHex, lls = CHALLENGE_LLS) {
   return {
     TransactionType: 'AccountSet',
     Account: account,
     Sequence: 0,
     Fee: '12',
-    LastLedgerSequence: 100000000,
+    LastLedgerSequence: lls,
     Memos: [{
       Memo: {
         MemoType: hexOf('SigLock'), // frozen wire constant — see src/lib-v2.mjs
@@ -237,14 +245,17 @@ export default {
       try { body = JSON.parse(bodyRead.text); } catch { return json({ error: 'body must be JSON' }, 400); }
       if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'body must be an object' }, 400);
       const keys = Object.keys(body).sort();
-      const permitted = ['account', 'saltHex', 'network'];
+      const permitted = ['account', 'saltHex', 'network', 'lls'];
       if (keys.some((k) => !permitted.includes(k))) {
-        return json({ error: 'only { account, saltHex, network } are accepted — this proxy builds the transaction itself' }, 400);
+        return json({ error: 'only { account, saltHex, network, lls } are accepted — this proxy builds the transaction itself' }, 400);
       }
       // HL-G5-C: explicit string type checks BEFORE any pattern is
       // applied — a regex test on a non-string would silently coerce it.
       if (typeof body.account !== 'string' || !ACCOUNT_RE.test(body.account)) {
         return json({ error: 'account is not a valid rAddress shape' }, 400);
+      }
+      if (body.lls !== undefined && (!Number.isSafeInteger(body.lls) || body.lls < 1 || body.lls > 4294967295)) {
+        return json({ error: 'lls must be an integer in 1..4294967295' }, 400);
       }
       if (typeof body.saltHex !== 'string' || !SALT_RE.test(body.saltHex)) {
         return json({ error: 'saltHex must be 32 lowercase hex chars (16 bytes)' }, 400);
@@ -267,7 +278,7 @@ export default {
       const upstream = await upstreamJson(XAMAN, {
         method: 'POST', headers,
         body: JSON.stringify({
-          txjson: buildChallenge(body.account, body.saltHex),
+          txjson: buildChallenge(body.account, body.saltHex, body.lls),
           options: { submit: false, expire: EXPIRE_MINUTES, force_network: network, multisign: false },
         }),
       }).catch((e) => ({ ok: false, status: 502, json: {}, error: e.message }));

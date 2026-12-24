@@ -135,7 +135,7 @@ Full spec: `docs/v2-spec.md`. The short version:
   Worker runs the identical check server-side.
 - Before showing the signing link, the tool prints the complete
   expected challenge (account, `AccountSet`, Sequence 0, Fee 12,
-  LastLedgerSequence 100000000, exactly one Memo with MemoType
+  LastLedgerSequence 4294967295, exactly one Memo with MemoType
   `SigLock` and the full MemoData string — and no other fields) —
   compare every item against what Xaman displays before you sign, and
   if Xaman won't let you inspect a field, or shows anything extra or

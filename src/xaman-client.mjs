@@ -143,7 +143,7 @@ export async function createSignPayload(transport, txjson, { network = 'TESTNET'
       throw new Error('proxy transport requires challenge { account, saltHex } — the Worker builds the transaction');
     }
     j = await call(transport, 'POST', '/create', {
-      body: { account: challenge.account, saltHex: challenge.saltHex, network },
+      body: { account: challenge.account, saltHex: challenge.saltHex, network, ...(challenge.lls !== undefined ? { lls: challenge.lls } : {}) },
       ...(timeoutMs ? { timeoutMs } : {}),
     });
   } else {

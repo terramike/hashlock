@@ -27,10 +27,10 @@ const COMMON = ['format', 'version', 'mode', 'to', 'filename', 'size', 'created'
 const FIELD_SETS = {
   '1:ecdh': [...COMMON, 'salt', 'ephPub', 'wrapNonce', 'wrappedKey', 'fileNonce', 'fileCt'],
   '1:self-sig': [...COMMON, 'salt', 'fileNonce', 'fileCt'],
-  '2:xaman-hash': [...COMMON, 'network', 'signingPubKey', 'salt', 'fileNonce', 'fileCt', 'recovery'],
+  '2:xaman-hash': [...COMMON, 'network', 'signingPubKey', 'challengeLls', 'salt', 'fileNonce', 'fileCt', 'recovery'],
 };
 // `recovery` is the only optional field anywhere (HL-08 labelling).
-const OPTIONAL = new Set(['recovery', 'filename']);
+const OPTIONAL = new Set(['recovery', 'filename', 'challengeLls']);
 
 const fail = (msg) => { throw new Error(`invalid package: ${msg}`); };
 
@@ -147,6 +147,9 @@ export function validatePackage(pkg) {
     }
     if (typeof pkg.signingPubKey !== 'string' || !/^(ED|02|03)[0-9A-Fa-f]{64}$/i.test(pkg.signingPubKey)) {
       fail('field "signingPubKey" must be a 33-byte XRPL public key in hex (ED… / 02… / 03…)');
+    }
+    if (pkg.challengeLls !== undefined && (!Number.isSafeInteger(pkg.challengeLls) || pkg.challengeLls < 1 || pkg.challengeLls > 4294967295)) {
+      fail('field "challengeLls" must be an integer in 1..4294967295');
     }
     if (pkg.recovery !== undefined && pkg.recovery !== 'unverified' && pkg.recovery !== 'verified') {
       fail(`field "recovery" must be "unverified" or "verified", got ${JSON.stringify(pkg.recovery)}`);

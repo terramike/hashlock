@@ -347,3 +347,15 @@ Tangem).
   the current design stays explicit.
 - Open for Mike: first mainnet lock (a separate go — the testnet
   production-path test is green); publishing/sharing route.
+
+## Amendment A1 — LastLedgerSequence (2026-12-24)
+
+§2's pinned `LastLedgerSequence: 100000000` is superseded for new
+locks: the value was already expired on mainnet (ledger >108M), Xaman
+replaced it before signing, and verification refused the mutation —
+the first mainnet lock failed on this. New locks use 4294967295 (the
+uint32 maximum; the challenge is never submitted, so the field only
+needs to be identical across time). Packages record their value in
+the optional `challengeLls` field; a package without it rebuilds with
+the legacy 100000000, keeping every pre-amendment package unlockable.
+Full text: docs/WIRE-FORMAT.md, amendment A1.

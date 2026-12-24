@@ -127,7 +127,7 @@ function printChallengeSummary(tx, network) {
   console.log(`  network            : ${network}`);
   console.log('  Sequence           : 0');
   console.log('  Fee                : 12 drops');
-  console.log('  LastLedgerSequence : 100000000');
+  console.log(`  LastLedgerSequence : ${tx.LastLedgerSequence}`);
   console.log('  Memos              : exactly ONE memo, containing:');
   console.log(`    MemoType         : ${memoTypeText}`);
   console.log(`    MemoData         : ${memoDataText}`);
@@ -201,7 +201,7 @@ try {
     const saltBytes = newSalt();
     const saltHex = saltBytes.toString('hex');
     const tx = buildChallengeTx(a.account, saltBytes);
-    const p1 = await createSignPayload(transport, tx, { network, challenge: { account: a.account, saltHex } });
+    const p1 = await createSignPayload(transport, tx, { network, challenge: { account: a.account, saltHex, lls: tx.LastLedgerSequence } });
     printChallengeSummary(tx, network);
     console.log(`sign in Xaman (${network}, account ${a.account}) — sign-only, submits nothing:`);
     console.log(`  ${p1.signUrl}`);
@@ -228,7 +228,7 @@ try {
       // is re-established FRESH before its payload is created. The
       // account may have become ineligible since the lock's check.
       await checkEligibleOrDie(a.account, network);
-      const p2 = await createSignPayload(transport, tx, { network, challenge: { account: a.account, saltHex } });
+      const p2 = await createSignPayload(transport, tx, { network, challenge: { account: a.account, saltHex, lls: tx.LastLedgerSequence } });
       console.log('\nREHEARSAL — prove the unlock before you rely on this file.');
       console.log(`Sign the identical challenge again: ${p2.signUrl}`);
       let pasted = null, rFailure = null;
@@ -242,7 +242,7 @@ try {
       console.log('rehearsal hash matches — unlock path proven for this file.');
     }
     const pkg = lockXaman(plaintext, {
-      address: a.account, network, saltBytes, txidHex: v.txid, signingPubKey: v.signingPubKey, filename, recovery,
+      address: a.account, network, saltBytes, txidHex: v.txid, signingPubKey: v.signingPubKey, filename, recovery, challengeLls: tx.LastLedgerSequence,
     });
     writeOut(a.out, JSON.stringify(pkg, null, 2) + '\n', a, { mode: 0o644 });
     console.log(`package : ${a.out} (mode xaman-hash, recovery ${recovery})`);
@@ -264,7 +264,7 @@ try {
     const transport = transportFromEnv();
     const tx = challengeForPackage(pkg);
     const saltHex = Buffer.from(pkg.salt, 'base64').toString('hex');
-    const p = await createSignPayload(transport, tx, { network, challenge: { account: pkg.to, saltHex } });
+    const p = await createSignPayload(transport, tx, { network, challenge: { account: pkg.to, saltHex, lls: tx.LastLedgerSequence } });
     printChallengeSummary(tx, network);
     console.log(`sign in Xaman (${network}, account ${pkg.to}) — sign-only, submits nothing:`);
     console.log(`  ${p.signUrl}`);

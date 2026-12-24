@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  buildChallengeTx, verifySignedBlob, txidFromBlob, verifyTxSignature,
+  buildChallengeTx, LEGACY_CHALLENGE_LLS, verifySignedBlob, txidFromBlob, verifyTxSignature,
   rAddressFromXrplPubKey, keyTypeOf, normalizeTxid, keyFromTxid,
   lockXaman, unlockXaman, challengeForPackage, DOMAIN_V2,
 } from '../src/lib-v2.mjs';
@@ -22,8 +22,8 @@ const blob1 = readFileSync(new URL('./fixtures/xaman-sign1.hex', import.meta.url
 const blobV = readFileSync(new URL('./fixtures/xaman-variant.hex', import.meta.url), 'utf8').trim();
 const TXID_1 = '92E926A9BBCC2DE1386ECB9ECDC81786720FBA7B2B8CD0CA4E49837591151794';
 const TXID_V = 'AC4718F99DACCC095CF1738A04AB98AD6D01A780197C4CF530B36A02A1452DF8';
-const sent1 = buildChallengeTx(ADDR, SALT_AA, DOMAIN_V1);
-const sentV = buildChallengeTx(ADDR, SALT_BB, DOMAIN_V1);
+const sent1 = buildChallengeTx(ADDR, SALT_AA, DOMAIN_V1, LEGACY_CHALLENGE_LLS); // live fixture: pre-amendment (A1)
+const sentV = buildChallengeTx(ADDR, SALT_BB, DOMAIN_V1, LEGACY_CHALLENGE_LLS); // live fixture: pre-amendment (A1)
 
 test('challenge builder reproduces the exact tx sent in the live test', () => {
   assert.deepEqual(sent1, pinnedTx(ADDR));

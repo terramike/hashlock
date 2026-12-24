@@ -81,3 +81,28 @@ generated Ed25519, one generated secp256k1): the salt, the txid, and a
 SHA-256 fingerprint of the HKDF-derived file key, sufficient for an
 independent implementation to reproduce the txid and key-derivation
 steps byte-for-byte.
+
+## Amendment A1 — LastLedgerSequence (2026-12-24, production)
+
+The pinned value above (100000000) is retained verbatim as the
+historical record and remains the correct value for every package
+locked before this amendment. It failed in production: mainnet's
+ledger index passed 108M, so the value was already expired there, and
+Xaman silently replaced it before signing; blob verification then
+correctly refused the mutated challenge and the first mainnet lock
+aborted. The challenge is never submitted — the field's only function
+is to be identical at lock and unlock time.
+
+Effective for new locks from this amendment:
+- `LastLedgerSequence` is **4294967295** (the uint32 maximum).
+- The package records the value it was locked with in a new optional
+  field, `challengeLls` (integer 1..4294967295).
+- A package WITHOUT `challengeLls` is a pre-amendment package and
+  rebuilds its unlock challenge with 100000000.
+- The proxy accepts an optional `lls` in the create body (validated
+  the same way) so unlocks of legacy packages build the legacy
+  challenge server-side; absent means the new value.
+
+No other wire element changes: MemoType, domain strings, HKDF inputs,
+AAD and field set are untouched, and pre-amendment packages remain
+unlockable byte-for-byte.

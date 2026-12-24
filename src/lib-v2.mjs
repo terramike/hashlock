@@ -57,15 +57,31 @@ export function keyTypeOf(pubKeyHex) {
 }
 
 // ---------- the pinned challenge (spec §2) ----------
-export function buildChallengeTx(address, saltBytes, domain = DOMAIN_V2) {
+// LastLedgerSequence values. The challenge is never submitted, so the
+// field's only job is to be IDENTICAL at lock and unlock time. The
+// original value (100000000) was already in the past on mainnet by
+// 2026-12-24 (ledger past 108M): Xaman silently replaced the expired
+// value before signing, and blob verification correctly refused the
+// mutated challenge — the first mainnet lock failed on exactly this.
+// New locks use the uint32 maximum, which no ledger reaches and no
+// signer needs to repair. Packages record the value they were locked
+// with (`challengeLls`); a package without the field is legacy and
+// rebuilds with LEGACY_CHALLENGE_LLS, so pre-amendment packages stay
+// unlockable. (Amendment 2026-12-24, Mike's production call; see
+// docs/WIRE-FORMAT.md amendment A1.)
+export const CHALLENGE_LLS = 4294967295;
+export const LEGACY_CHALLENGE_LLS = 100000000;
+
+export function buildChallengeTx(address, saltBytes, domain = DOMAIN_V2, lls = CHALLENGE_LLS) {
   if (!Buffer.isBuffer(saltBytes) || saltBytes.length !== 16) throw new Error('salt must be 16 bytes');
+  if (!Number.isSafeInteger(lls) || lls < 1 || lls > 4294967295) throw new Error('lls must be an integer in 1..4294967295');
   const memoText = domain + Buffer.from(saltBytes).toString('hex'); // 32 lowercase hex chars
   return {
     TransactionType: 'AccountSet',
     Account: address,
     Sequence: 0,
     Fee: '12',
-    LastLedgerSequence: 100000000,
+    LastLedgerSequence: lls,
     Memos: [{
       Memo: {
         // 'SigLock' is a FROZEN WIRE CONSTANT (the working name when the
@@ -187,7 +203,7 @@ export function keyFromTxid(txidHex, saltBytes) {
 }
 
 /** Encrypt once the lock-time blob is verified. txid is used and dropped. */
-export function lockXaman(plaintext, { address, network, saltBytes, txidHex, signingPubKey, filename = null, recovery = undefined }) {
+export function lockXaman(plaintext, { address, network, saltBytes, txidHex, signingPubKey, filename = null, recovery = undefined, challengeLls = CHALLENGE_LLS }) {
   const fileKey = keyFromTxid(txidHex, saltBytes);
   const fileNonce = randomBytes(12);
   const fc = createCipheriv('aes-256-gcm', fileKey, fileNonce, { authTagLength: 16 });
@@ -195,7 +211,7 @@ export function lockXaman(plaintext, { address, network, saltBytes, txidHex, sig
   const fileCt = Buffer.concat([fc.update(plaintext), fc.final(), fc.getAuthTag()]);
   const pkg = {
     format: FORMAT, version: VERSION, mode: MODE,
-    to: address, network, signingPubKey,
+    to: address, network, signingPubKey, challengeLls,
     filename, size: plaintext.length,
     created: new Date().toISOString(),
     salt: b64(saltBytes), fileNonce: b64(fileNonce), fileCt: b64(fileCt),
@@ -222,7 +238,9 @@ export function unlockXaman(pkg, txidHex) {
 
 /** Rebuild the exact challenge a package needs for an unlock signing. */
 export function challengeForPackage(pkg, domain = DOMAIN_V2) {
-  return buildChallengeTx(pkg.to, unb64(pkg.salt), domain);
+  // Amendment A1: packages locked before the amendment carry no
+  // challengeLls field — they were locked with the legacy value.
+  return buildChallengeTx(pkg.to, unb64(pkg.salt), domain, pkg.challengeLls ?? LEGACY_CHALLENGE_LLS);
 }
 
 /** Encode a challenge tx to the txjson shape payload APIs expect (same object). */

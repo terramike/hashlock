@@ -11,7 +11,7 @@ import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, truncat
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import xrpl from 'xrpl';
-import { buildChallengeTx, lockXaman } from '../src/lib-v2.mjs';
+import { buildChallengeTx, lockXaman, LEGACY_CHALLENGE_LLS } from '../src/lib-v2.mjs';
 
 const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
 const dir = () => mkdtempSync(join(tmpdir(), 'hashlock-cli-'));
@@ -101,7 +101,9 @@ test('HL-06/07/08 e2e: valid v2 unlock via stub — bytes, 0600, DELETE cleanup'
     const pkg = lockXaman(plain, {
       address: edFixture.address, network: 'TESTNET', saltBytes: Buffer.alloc(16, 0x11),
       txidHex: edFixture.txid, signingPubKey: edFixture.publicKey, recovery: 'unverified',
+      challengeLls: LEGACY_CHALLENGE_LLS, // the fixture blob is pre-amendment (A1)
     });
+    delete pkg.challengeLls; // pre-amendment packages carry no such field
     const pkgPath = join(d, 'pkg.json');
     writeFileSync(pkgPath, JSON.stringify(pkg, null, 2));
     const out = join(d, 'out.bin');
@@ -330,7 +332,9 @@ test('HL-G7-B e2e: a hand-flipped recovery:"verified" still decrypts — and is 
     const pkg = lockXaman(plain, {
       address: edFixture.address, network: 'TESTNET', saltBytes: Buffer.alloc(16, 0x11),
       txidHex: edFixture.txid, signingPubKey: edFixture.publicKey, recovery: 'unverified',
+      challengeLls: LEGACY_CHALLENGE_LLS, // the fixture blob is pre-amendment (A1)
     });
+    delete pkg.challengeLls; // pre-amendment packages carry no such field
     pkg.recovery = 'verified'; // hand-flipped by "an attacker": unauthenticated field
     const pkgPath = join(d, 'pkg.json');
     writeFileSync(pkgPath, JSON.stringify(pkg, null, 2));

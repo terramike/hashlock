@@ -435,3 +435,17 @@ test('Q6-F1: normal upstream operation is unchanged (control)', async (t) => {
   assert.equal(r.status, 200);
   assert.equal((await r.json()).uuid, UUID);
 });
+
+test('A1: the Worker pins the uint32-max LLS by default, honors an explicit legacy lls, rejects bad lls', async (t) => {
+  const calls = createOk(t);
+  const r1 = await worker.fetch(req('POST', '/create', { body: { account: ACCOUNT, saltHex: SALT_HEX } }), ENV);
+  assert.equal(r1.status, 200);
+  assert.equal(JSON.parse(payloadCalls(calls)[0].init.body).txjson.LastLedgerSequence, 4294967295);
+  const r2 = await worker.fetch(req('POST', '/create', { body: { account: ACCOUNT, saltHex: SALT_HEX, lls: 100000000 } }), ENV);
+  assert.equal(r2.status, 200);
+  assert.equal(JSON.parse(payloadCalls(calls)[1].init.body).txjson.LastLedgerSequence, 100000000);
+  for (const bad of [0, 4294967296, 1.5, '100000000']) {
+    const r = await worker.fetch(req('POST', '/create', { body: { account: ACCOUNT, saltHex: SALT_HEX, lls: bad } }), ENV);
+    assert.equal(r.status, 400, String(bad));
+  }
+});
