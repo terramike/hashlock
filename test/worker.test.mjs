@@ -34,7 +34,7 @@ const req = (method, path, { token = ENV.TEST_TOKEN, capability, body } = {}) =>
 const isRpcCall = (url, init) => String(url).includes('rippletest') || String(url).includes('xrplcluster')
   || String(init?.body || '').includes('account_info');
 const rpcOkResponse = () => new Response(
-  JSON.stringify({ result: { account_data: { Account: ACCOUNT, Sequence: 749006, Flags: 0 } } }), { status: 200 });
+  JSON.stringify({ result: { status: 'success', validated: true, account_data: { Account: ACCOUNT, Sequence: 749006, Flags: 0 } } }), { status: 200 });
 const payloadCalls = (calls) => calls.filter((c) => String(c.url).includes('xaman.app'));
 const createOk = (t) => stubUpstream(t, async (url, init) => isRpcCall(url, init)
   ? rpcOkResponse()
@@ -142,13 +142,37 @@ test('HL-G2-A worker: sequence 0 and master-disabled accounts are refused with r
       [{ Account: ACCOUNT, Sequence: 5, Flags: 0x00100000 }, /regular-key-only accounts are unsupported/],
     ]) {
       globalThis.fetch = async (url, init) => isRpcCall(url, init)
-        ? new Response(JSON.stringify({ result: { account_data: accountData } }), { status: 200 })
+        ? new Response(JSON.stringify({ result: { status: 'success', validated: true, account_data: accountData } }), { status: 200 })
         : new Response(JSON.stringify({ uuid: UUID, next: { always: 'x' } }), { status: 200 });
       const r = await worker.fetch(req('POST', '/create', { body: { account: ACCOUNT, saltHex: SALT_HEX } }), ENV);
       assert.equal(r.status, 400);
       assert.match((await r.json()).error, pattern);
     }
   } finally { globalThis.fetch = original; }
+});
+
+test('HL-G2-A.1 worker: incomplete or inconsistent RPC evidence fails closed (502), no payload created', async (t) => {
+  // Mirrors src/account-check.mjs: HTTP status is checked, and missing
+  // Flags / missing Account / unvalidated / non-success results are
+  // never defaulted into eligibility.
+  const cases = [
+    ['RPC HTTP 500', () => new Response('server error', { status: 500 })],
+    ['missing Flags', () => new Response(JSON.stringify({ result: { status: 'success', validated: true, account_data: { Account: ACCOUNT, Sequence: 100 } } }), { status: 200 })],
+    ['missing Account', () => new Response(JSON.stringify({ result: { status: 'success', validated: true, account_data: { Sequence: 100, Flags: 0 } } }), { status: 200 })],
+    ['unvalidated ledger', () => new Response(JSON.stringify({ result: { status: 'success', validated: false, account_data: { Account: ACCOUNT, Sequence: 100, Flags: 0 } } }), { status: 200 })],
+    ['non-success status', () => new Response(JSON.stringify({ result: { status: 'error', error: 'tooBusy' } }), { status: 200 })],
+  ];
+  let current = null;
+  const calls = stubUpstream(t, async (url, init) => isRpcCall(url, init)
+    ? current()
+    : new Response(JSON.stringify({ uuid: UUID, next: { always: `https://xumm.app/sign/${UUID}` } }), { status: 200 }));
+  for (const [name, rpcResponse] of cases) {
+    current = rpcResponse;
+    const before = payloadCalls(calls).length;
+    const r = await worker.fetch(req('POST', '/create', { body: { account: ACCOUNT, saltHex: SALT_HEX } }), ENV);
+    assert.equal(r.status, 502, name);
+    assert.equal(payloadCalls(calls).length, before, `${name}: no upstream payload create`);
+  }
 });
 
 test('HL-G2-A worker: an unreachable eligibility RPC fails closed (502), no payload created', async (t) => {
@@ -282,6 +306,30 @@ test('HL-G5-B client: a signing URL with extra path or query is refused', async 
   for (const signUrl of [`https://xumm.app/sign/${UUID}/extra`, `https://xumm.app/sign/${UUID}?next=evil`, `https://xumm.app.evil.example/sign/${UUID}`]) {
     stubUpstream(t, async () => new Response(JSON.stringify({ uuid: UUID, signUrl, capability: 'c' }), { status: 200 }));
     await assert.rejects(createSignPayload(proxyTransport, null, { challenge: CH }), /not the canonical signing URL/, signUrl);
+  }
+});
+
+test('HL-G5-B.1 client: non-canonical origins reject — ports, credentials, trailing slash, fragment', async (t) => {
+  // HL-G5-B.1: validation is now exact string comparison against the
+  // two canonical URLs. The port and credential shapes below PASSED
+  // the old hostname/path check (hostname matches, path matches) —
+  // they must reject now.
+  for (const signUrl of [
+    `https://xumm.app:8443/sign/${UUID}`,
+    `https://user:password@xumm.app/sign/${UUID}`,
+    `https://user@xaman.app/sign/${UUID}`,
+    `https://xumm.app/sign/${UUID}/`,
+    `https://xumm.app/sign/${UUID}#frag`,
+    `http://xumm.app/sign/${UUID}`,
+  ]) {
+    stubUpstream(t, async () => new Response(JSON.stringify({ uuid: UUID, signUrl, capability: 'c' }), { status: 200 }));
+    await assert.rejects(createSignPayload(proxyTransport, null, { challenge: CH }), /not the canonical signing URL/, signUrl);
+  }
+  // …and both canonical forms still pass.
+  for (const signUrl of [`https://xumm.app/sign/${UUID}`, `https://xaman.app/sign/${UUID}`]) {
+    stubUpstream(t, async () => new Response(JSON.stringify({ uuid: UUID, signUrl, capability: 'c' }), { status: 200 }));
+    const p = await createSignPayload(proxyTransport, null, { challenge: CH });
+    assert.equal(p.signUrl, signUrl);
   }
 });
 

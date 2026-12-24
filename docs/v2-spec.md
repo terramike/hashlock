@@ -118,23 +118,39 @@ the derivation, is the boundary.
 
 ### 5.1 Lock
 0. **Account eligibility is established BEFORE any payload exists**
-   (HL-G2-A). The tool queries the account's live state (`account_info`
-   on the network's public RPC) and refuses — before any Xaman request —
+   (HL-G2-A), and **re-established fresh before EVERY signing request**
+   — the initial lock, a rehearsal, and every unlock (HL-G2-A.1). An
+   account eligible at lock time may not be eligible later, and neither
+   the direct transport nor a rehearsal inherits an earlier check. The
+   tool queries the account's live state (`account_info` on the
+   network's public RPC) and refuses — before any Xaman request —
    unless: the account exists, its live `Sequence` is an integer **> 0**,
    and its master key is **not disabled**. Regular-key-only accounts
    (master disabled) are unsupported and rejected with that explanation:
    the file's key is bound to the master key's signature, so an account
    that cannot sign with its master key cannot be a HashLock account.
-   The proxy Worker performs the same check server-side before creating
-   a payload.
+   The RPC evidence itself is validated strictly: HTTP success, a
+   result with status `success` from a **validated** ledger, the exact
+   requested account identity, and present, well-typed `Sequence` and
+   `Flags` — a missing field is never defaulted into a passing value
+   (an unknown master-key state is not an enabled master key). The
+   proxy Worker performs the identical check server-side before
+   creating a payload.
 1. Agent generates the salt, builds the challenge (§2), creates a Xaman
    payload (`submit:false`, `expire:15`, `force_network` = package network)
    using the user's own Xaman app credentials (§7).
-2. **Pre-sign verification.** Before presenting the signing URL, the tool
-   prints the exact expected challenge summary — account, `AccountSet`,
-   Sequence 0, Fee 12, and the full MemoData string — and instructs the
-   user to compare it against what Xaman displays before signing. What
-   makes this trustworthy: the challenge is constructed from parameters
+2. **Pre-sign verification — the complete comparison procedure.** Before
+   presenting the signing URL, the tool prints the exact expected
+   challenge: TransactionType `AccountSet`; the Account; Sequence 0;
+   Fee 12 drops; LastLedgerSequence 100000000; **exactly one Memo**,
+   with MemoType `SigLock` and the full MemoData string; and **no other
+   fields anywhere in the transaction**. The user compares EVERY item
+   against what Xaman displays before signing. **The refusal rule: if
+   Xaman does not let the user inspect any of these fields, or shows
+   anything extra or different, the user must NOT sign** — a field
+   added before signing becomes part of a valid signature, so an
+   uninspectable field is an unverifiable one. What makes this
+   trustworthy: the challenge is constructed from parameters
    (by the user's own proxy Worker, or by the local tool on the direct
    path), and the user's comparison in Xaman is against the tool's
    printed summary — **pre-sign content trust rests on that construction
@@ -159,27 +175,37 @@ the derivation, is the boundary.
 6. Agent derives the key (§3), encrypts, writes the package (§6). The txid
    is dropped from memory.
 7. **Rehearsal (OPT-IN, `--rehearsal` — Mike ruled 2026-12-24: streamlined
-   by default, no rehearsal):** agent immediately creates a second,
-   identical payload; user signs again and enters the displayed hash at
-   the local no-echo prompt;
-   agent compares it (in memory) to the lock hash. Match → the file's
-   unlock path is proven before the user relies on it. Mismatch → abort
+   by default, no rehearsal):** eligibility is re-checked fresh
+   (step 0), then the agent creates a second, identical payload; user
+   signs again and enters the displayed hash at the local no-echo
+   prompt; agent compares it (in memory) to the lock hash. Match → the
+   unlock path is shown to reproduce **at that moment**, before the
+   user relies on the file. That is all a rehearsal proves: it cannot
+   guarantee that future Xaman or wallet software will keep producing
+   the identical hash for the identical challenge. Mismatch → abort
    and destroy the package. Available for high-value files; never the
    default flow.
 
 ### 5.2 Unlock
-1. Agent reads the package, rebuilds the challenge byte-identically,
-   creates a payload, and — as at lock — prints the expected challenge
-   summary for the user to compare in Xaman before signing.
+1. Agent reads the package, establishes the account's eligibility
+   FRESH (§5.1 step 0 — an unlock is a signing request, and eligibility
+   is never inherited from lock time), rebuilds the challenge
+   byte-identically, creates a payload, and — as at lock — prints the
+   complete expected challenge for the user to compare in Xaman before
+   signing, under the same refusal rule (§5.1 step 2).
 2. Xaman displays the hash. The user enters it **on their own machine**
    at the tool's local no-echo prompt (or via the local
    `$HASHLOCK_UNLOCK_HASH` env var) — never through agent chat (§4).
    (If the payload happens to resolve with a blob, the agent extracts the
    txid itself and the manual entry is unnecessary — same key either way.)
 3. Agent normalizes the hash (trim, uppercase, must be 64 hex chars),
-   derives the key, decrypts. GCM authentication is the verdict: success =
-   the right key behind the right account signed; failure = clean error,
-   nothing written.
+   derives the key, decrypts. GCM authentication is the verdict on the
+   KEY: success proves **possession of the correct decryption
+   material** — the entered hash is the one the file was locked with.
+   It does not by itself prove that a fresh wallet signature was just
+   made (the hash is a bearer secret; whoever holds it, whenever they
+   obtained it, derives the same key). Failure = clean error, nothing
+   written.
 4. **Events cleanup:** the moment the agent has the hash, it DELETEs the
    payload (best-effort). A signed request that never resolves otherwise
    lingers in the user's Xaman Events until expiry — observed live
@@ -217,8 +243,12 @@ is **not** key material: the key comes only from the txid (§4).
   Airlock rule — individuals run their own — **each user supplies their own
   Xaman app credentials** to their own agent: `$XAMAN_API_KEY` /
   `$XAMAN_API_SECRET`, or the vault. Never in a package, never logged.
-  (A leaked pair can only create sign requests; it cannot sign or move
-  funds.)
+  (Scope of a leaked pair, stated exactly: it **cannot sign or move
+  funds** — signing happens only in the user's Xaman, by the user's
+  hand. It is still a real credential, not a harmless one: it can
+  create sign requests under the app, and it can read back or delete
+  payloads created under the app — including their returned signed
+  blobs, which are v2 key material. Guard it accordingly.)
 - Transport: direct to `https://xaman.app/api/v1/platform/payload` when the
   agent's network can reach it. When it cannot (this VM's egress is
   WAF-blocked by xumm.app, proven 2026-12-12 and again 2026-12-23), the

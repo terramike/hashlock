@@ -107,6 +107,82 @@ test('HL-G7-A: a zero-progress write is an error, not a silent truncation', () =
   assert.equal(existsSync(p), false);
 });
 
+// ---------- HL-G7-A.1: stage-then-publish — close & publication failures ----------
+// Both modes stage the complete output to a temp sibling and publish
+// atomically (link without force, rename with force). Close and
+// publication are inside the cleanup scope: any failure removes the
+// temp and never leaves a partial destination.
+
+test('HL-G7-A.1: a close failure in exclusive mode publishes nothing and leaves no litter', () => {
+  const d = dir();
+  const p = join(d, 'out.bin');
+  const fs = { ...realFs, closeSync: () => { throw new Error('EIO: simulated close failure'); } };
+  assert.throws(() => writeFileSafe(p, Buffer.from('payload'), { fs }), /close failure/);
+  assert.equal(existsSync(p), false, 'no destination was published');
+  assert.deepEqual(readdirSync(d), [], 'the staged temp file was removed');
+});
+
+test('HL-G7-A.1: a close failure in force mode preserves the previous destination', () => {
+  const d = dir();
+  const p = join(d, 'out.bin');
+  writeFileSafe(p, Buffer.from('original'));
+  const fs = { ...realFs, closeSync: () => { throw new Error('EIO: simulated close failure'); } };
+  assert.throws(() => writeFileSafe(p, Buffer.from('replacement'), { force: true, fs }), /close failure/);
+  assert.equal(readFileSync(p, 'utf8'), 'original', 'the previous destination is byte-for-byte intact');
+  assert.deepEqual(readdirSync(d), ['out.bin'], 'no temp litter remains');
+});
+
+test('HL-G7-A.1: a publication failure (link) publishes nothing and leaves no litter', () => {
+  const d = dir();
+  const p = join(d, 'out.bin');
+  const fs = { ...realFs, linkSync: () => { throw new Error('EPERM: simulated publication failure'); } };
+  assert.throws(() => writeFileSafe(p, Buffer.from('payload'), { fs }), /publication failure/);
+  assert.equal(existsSync(p), false, 'no partial destination exists after a failed publication');
+  assert.deepEqual(readdirSync(d), [], 'the staged temp file was removed');
+});
+
+test('HL-G7-A.1: a destination appearing mid-operation defeats the link, never the existing file', () => {
+  const d = dir();
+  const p = join(d, 'out.bin');
+  // Simulate the race: the destination springs into existence after
+  // staging, just before publication. linkSync must fail (EEXIST) and
+  // the interloper's bytes must survive untouched.
+  const fs = {
+    ...realFs,
+    linkSync: (tmp, dest) => { realFs.writeFileSync(dest, 'interloper'); return realFs.linkSync(tmp, dest); },
+  };
+  assert.throws(() => writeFileSafe(p, Buffer.from('payload'), { fs }), /EEXIST/);
+  assert.equal(readFileSync(p, 'utf8'), 'interloper', 'the file that appeared was not overwritten');
+  assert.deepEqual(readdirSync(d), ['out.bin'], 'no temp litter remains');
+});
+
+test('HL-G7-A.1: a publication failure (rename) in force mode preserves the destination', () => {
+  const d = dir();
+  const p = join(d, 'out.bin');
+  writeFileSafe(p, Buffer.from('original'));
+  const fs = { ...realFs, renameSync: () => { throw new Error('EPERM: simulated rename failure'); } };
+  assert.throws(() => writeFileSafe(p, Buffer.from('replacement'), { force: true, fs }), /rename failure/);
+  assert.equal(readFileSync(p, 'utf8'), 'original', 'the previous destination is byte-for-byte intact');
+  assert.deepEqual(readdirSync(d), ['out.bin'], 'no temp litter remains');
+});
+
+test('HL-G7-A.1: an interrupted non-force write never leaves a partial destination', () => {
+  const d = dir();
+  const p = join(d, 'out.bin');
+  let calls = 0;
+  const fs = {
+    ...realFs,
+    writeSync: (fd, buf, off, len) => {
+      calls++;
+      if (calls === 2) throw new Error('EIO: simulated interruption mid-write');
+      return realFs.writeSync(fd, buf, off, Math.min(4, len));
+    },
+  };
+  assert.throws(() => writeFileSafe(p, Buffer.from('a-long-enough-payload'), { fs }), /EIO/);
+  assert.equal(existsSync(p), false, 'the destination was never created — staging absorbed the failure');
+  assert.deepEqual(readdirSync(d), [], 'no temp litter remains');
+});
+
 test('HL-08: input/output alias is refused, including through a symlink', () => {
   const d = dir();
   const real = join(d, 'real.txt');

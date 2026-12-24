@@ -35,8 +35,11 @@ refuses to run at all — there is no capability-less mode.
 ## Deploy
 
 1. Create a Xaman developer app at https://apps.xaman.dev and note its
-   API key + secret. (A leaked pair can only create sign requests — it
-   cannot sign or move funds. Signing happens only in your Xaman.)
+   API key + secret. (Scope of a leaked pair, stated exactly: it cannot
+   sign or move funds — signing happens only in your Xaman. It can
+   still create sign requests under your app, and read back or delete
+   payloads created under your app, including their returned signed
+   blobs — treat it as a real credential.)
 2. Create a Cloudflare Worker from `worker.mjs` in this folder.
 3. Add four Worker **secrets** (encrypted, never in code):
    - `XAMAN_API_KEY` — your Xaman app key

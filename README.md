@@ -119,20 +119,31 @@ Full spec: `docs/v2-spec.md`. The short version:
   HKDF-SHA256 and encrypts with AES-256-GCM.
 - An optional **rehearsal** (`--rehearsal`, off by default) signs the
   identical challenge a second time right after locking and compares the
-  displayed hash — proof the unlock works, for files that warrant it.
-- Before any payload is created, `lock-xaman` checks the account's live
-  state on the network's public RPC: the account must exist, its live
-  sequence must be > 0, and its master key must not be disabled
+  displayed hash — evidence, at that moment, that the signing reproduces
+  and the unlock path works, for files that warrant it. A rehearsal
+  proves reproducibility when it runs; it cannot guarantee that future
+  Xaman or wallet software will keep producing the identical hash.
+- Before EVERY payload is created — the initial lock, a rehearsal
+  (checked fresh), and every unlock — the tool checks the account's
+  live state on the network's public RPC: the account must exist, its
+  live sequence must be > 0, and its master key must not be disabled
   (regular-key-only accounts are unsupported — the file key is bound to
-  the master key's signature). Ineligible accounts are refused before
-  any Xaman request; the proxy Worker runs the same check server-side.
-- Before showing the signing link, the tool prints the exact expected
-  challenge summary (account, `AccountSet`, Sequence 0, Fee 12, the full
-  MemoData string) — compare it against what Xaman displays before you
-  sign. The signed challenge cannot be submitted for an eligible
-  account: it pins Sequence 0 against a live sequence > 0, and adding
-  any field (e.g. a TicketSequence) would invalidate the signature —
-  the tool's exact-schema verifier rejects extra fields regardless.
+  the master key's signature). The RPC answer itself is validated
+  strictly (successful, validated-ledger, exact account identity,
+  present Sequence and Flags — nothing missing counts as passing).
+  Ineligible accounts are refused before any Xaman request; the proxy
+  Worker runs the identical check server-side.
+- Before showing the signing link, the tool prints the complete
+  expected challenge (account, `AccountSet`, Sequence 0, Fee 12,
+  LastLedgerSequence 100000000, exactly one Memo with MemoType
+  `SigLock` and the full MemoData string — and no other fields) —
+  compare every item against what Xaman displays before you sign, and
+  if Xaman won't let you inspect a field, or shows anything extra or
+  different, **do not sign**. The signed challenge cannot be submitted
+  for an eligible account: it pins Sequence 0 against a live sequence
+  > 0, and adding any field (e.g. a TicketSequence) would invalidate
+  the signature — the tool's exact-schema verifier rejects extra
+  fields regardless.
 - `unlock-xaman` recreates the identical payload; you sign and enter the
   displayed hash on your own machine. That hash *is* the key material:
   it is never stored in the package, never logged, and is accepted only

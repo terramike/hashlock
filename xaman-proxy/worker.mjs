@@ -150,30 +150,52 @@ async function upstreamJson(url, init, timeoutMs = UPSTREAM_TIMEOUT_MS) {
 }
 
 /**
- * HL-G2-A server-side eligibility: same rule as src/account-check.mjs —
- * the account must exist, its live Sequence must be an integer > 0, and
- * its master key must not be disabled. Returns null when eligible, or a
- * user-facing reason string when not. Throws when the check itself
- * cannot be completed (unknown state is not eligibility).
+ * HL-G2-A server-side eligibility, tightened by HL-G2-A.1 — semantically
+ * identical to src/account-check.mjs: the RPC evidence is validated
+ * strictly (HTTP success, result status "success", VALIDATED ledger,
+ * exact account identity, PRESENT well-typed Sequence and Flags — a
+ * missing field is never defaulted into a passing value). Returns null
+ * when eligible, or a user-facing reason string when the account is
+ * known-ineligible. Throws when the evidence is incomplete or
+ * inconsistent (unknown state is not eligibility; the route fails
+ * closed with 502).
  */
 async function eligibilityRefusal(env, account, network) {
   const base = env.XRPL_RPC_URL || RPC_BASES[network];
-  const { json: res } = await upstreamJson(base, {
+  const { ok, status, json: res } = await upstreamJson(base, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ method: 'account_info', params: [{ account, ledger_index: 'validated' }] }),
   });
+  if (!ok) throw new Error(`eligibility check failed: the ${network} RPC returned status ${status}`);
   const result = res?.result;
   if (!result || typeof result !== 'object') throw new Error('eligibility check failed: malformed RPC response');
-  if (result.error === 'actNotFound' || !result.account_data) {
+  if (result.error === 'actNotFound') {
     return `account ${account} does not exist on ${network} (not funded/activated) — HashLock v2 requires an existing account`;
   }
+  if (result.status !== 'success') {
+    throw new Error(`eligibility check failed: the RPC result status is ${typeof result.status === 'string' ? JSON.stringify(result.status) : 'missing'} — only a successful result is evidence`);
+  }
+  if (result.validated !== true) {
+    throw new Error('eligibility check failed: the RPC result is not from a validated ledger');
+  }
   const data = result.account_data;
-  if (data.Account && data.Account !== account) throw new Error('eligibility check failed: the RPC answered for a different account');
-  if (!Number.isInteger(data.Sequence) || data.Sequence <= 0) {
+  if (!data || typeof data !== 'object') {
+    throw new Error('eligibility check failed: the RPC result carries no account_data');
+  }
+  if (typeof data.Account !== 'string' || data.Account !== account) {
+    throw new Error('eligibility check failed: the RPC answered for a different account (or none) — the account identity is required evidence');
+  }
+  if (!Number.isInteger(data.Sequence)) {
+    throw new Error('eligibility check failed: the RPC result carries a missing or invalid Sequence — the live sequence is required evidence');
+  }
+  if (!Number.isInteger(data.Flags)) {
+    throw new Error('eligibility check failed: the RPC result carries missing or invalid Flags — an unknown master-key state is not an enabled master key');
+  }
+  if (data.Sequence <= 0) {
     return `account ${account} has live sequence ${data.Sequence} on ${network} — HashLock v2 requires a live sequence > 0, so the pinned Sequence-0 challenge is unsubmittable against it`;
   }
-  if ((Number(data.Flags ?? 0) & LSF_DISABLE_MASTER) !== 0) {
+  if ((data.Flags & LSF_DISABLE_MASTER) !== 0) {
     return `account ${account} has its master key disabled — regular-key-only accounts are unsupported: the HashLock file key is bound to the master key's signature`;
   }
   return null;

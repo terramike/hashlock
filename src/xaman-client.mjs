@@ -52,20 +52,17 @@ export function assertProxyOrigin(rawUrl) {
 }
 
 function assertSignUrl(signUrl, uuid) {
-  // HL-G5-B: the signing destination is BOUND to the payload. The only
-  // acceptable URLs are the canonical ones for THIS uuid on a canonical
-  // Xaman host — a URL on the right host pointing at a DIFFERENT payload
-  // is a substitution, and is refused like any other forgery.
+  // HL-G5-B, tightened by HL-G5-B.1: the signing destination is BOUND to
+  // the payload by EXACT STRING COMPARISON against the two canonical
+  // URLs for THIS uuid. The earlier hostname/path validation parsed the
+  // URL and checked its parts — which silently admitted non-standard
+  // ports and embedded credentials (https://xumm.app:8443/sign/<uuid>,
+  // https://user:password@xumm.app/sign/<uuid>). No parsing, no parts:
+  // the supplied string either IS one of the canonical strings or it is
+  // refused like any other forgery.
   const canonical = SIGN_HOSTS.map((h) => `https://${h}/sign/${uuid}`);
   if (!signUrl) return canonical[0];
-  if (typeof signUrl !== 'string') throw new Error('payload response carried an invalid signing URL');
-  let u;
-  try { u = new URL(signUrl); } catch { throw new Error('payload response carried an invalid signing URL'); }
-  const pathUuid = u.pathname.startsWith('/sign/') ? u.pathname.slice('/sign/'.length) : '';
-  const ok = u.protocol === 'https:' && SIGN_HOSTS.includes(u.hostname)
-    && u.pathname === `/sign/${uuid}` && pathUuid.toLowerCase() === String(uuid).toLowerCase()
-    && !u.search && !u.hash;
-  if (!ok) {
+  if (typeof signUrl !== 'string' || !canonical.includes(signUrl)) {
     throw new Error('payload response carried a signing URL that is not the canonical signing URL for this payload — refusing to present it');
   }
   return signUrl;

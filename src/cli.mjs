@@ -98,18 +98,41 @@ function networkOf(a) {
   }
   return n;
 }
-// HL-G2-A pre-sign verification: the user compares this summary against
-// what Xaman displays BEFORE signing. Trust rests on the challenge being
-// constructed from parameters (locally, or by the user's own Worker) plus
-// this comparison — never on a relay's say-so.
+// HL-G2-A.1: eligibility is established before EVERY payload creation —
+// initial lock, rehearsal (a FRESH check; the account can become
+// ineligible after the original lock), and unlock, on every transport.
+// The proxy Worker checks its own routes too, but the direct transport
+// has no Worker, so the CLI never delegates this gate.
+async function checkEligibleOrDie(account, network) {
+  try {
+    const acct = await assertAccountEligible(account, { network });
+    console.log(`account eligible on ${network}: live sequence ${acct.sequence}, master key enabled`);
+    return acct;
+  } catch (e) { die(e.message); }
+}
+// HL-G2-A pre-sign verification, completed by HL-G2-A.1: the summary
+// covers the COMPLETE permitted challenge — every field, the MemoType,
+// exactly one memo, and the absence of anything else — and states the
+// refusal rule: a field the user cannot inspect in Xaman is a field
+// they must not sign over. Trust rests on the challenge being
+// constructed from parameters (locally, or by the user's own Worker)
+// plus this comparison — never on a relay's say-so.
 function printChallengeSummary(tx, network) {
-  const memoDataText = Buffer.from(tx.Memos[0].Memo.MemoData, 'hex').toString('utf8');
+  const memo = tx.Memos[0].Memo;
+  const memoTypeText = Buffer.from(memo.MemoType, 'hex').toString('utf8');
+  const memoDataText = Buffer.from(memo.MemoData, 'hex').toString('utf8');
   console.log('expected challenge — compare EVERY line with what Xaman shows BEFORE you sign:');
-  console.log('  transaction : AccountSet (sign-only — submits nothing)');
-  console.log(`  account     : ${tx.Account}`);
-  console.log(`  network     : ${network}`);
-  console.log('  Sequence    : 0 · Fee: 12 drops · LastLedgerSequence: 100000000');
-  console.log(`  MemoData    : ${memoDataText}`);
+  console.log('  TransactionType    : AccountSet (sign-only — submits nothing)');
+  console.log(`  Account            : ${tx.Account}`);
+  console.log(`  network            : ${network}`);
+  console.log('  Sequence           : 0');
+  console.log('  Fee                : 12 drops');
+  console.log('  LastLedgerSequence : 100000000');
+  console.log('  Memos              : exactly ONE memo, containing:');
+  console.log(`    MemoType         : ${memoTypeText}`);
+  console.log(`    MemoData         : ${memoDataText}`);
+  console.log('  — and NO other fields anywhere in the transaction.');
+  console.log('If Xaman does not let you inspect any of these fields, or shows anything extra or different — DO NOT SIGN.');
 }
 function gateMainnet(network) {
   if (network === 'MAINNET' && process.env.HASHLOCK_ALLOW_MAINNET !== '1') {
@@ -171,10 +194,7 @@ try {
     const network = networkOf(a);
     // HL-G2-A: eligibility is established BEFORE any payload exists —
     // an ineligible account is refused before any Xaman request is made.
-    let acct;
-    try { acct = await assertAccountEligible(a.account, { network }); }
-    catch (e) { die(e.message); }
-    console.log(`account eligible on ${network}: live sequence ${acct.sequence}, master key enabled`);
+    await checkEligibleOrDie(a.account, network);
     const plaintext = readFileSync(a.in);
     const filename = a['no-name'] ? null : basename(a.in);
     const transport = transportFromEnv();
@@ -204,6 +224,10 @@ try {
     // rehearsal leaves no package behind and touches no existing file.
     let recovery = 'unverified';
     if (a.rehearsal) { // opt-in only (Mike's ruling 2026-12-24: streamlined by default)
+      // HL-G2-A.1: the rehearsal is a NEW signing request — eligibility
+      // is re-established FRESH before its payload is created. The
+      // account may have become ineligible since the lock's check.
+      await checkEligibleOrDie(a.account, network);
       const p2 = await createSignPayload(transport, tx, { network, challenge: { account: a.account, saltHex } });
       console.log('\nREHEARSAL — prove the unlock before you rely on this file.');
       console.log(`Sign the identical challenge again: ${p2.signUrl}`);
@@ -233,6 +257,10 @@ try {
     if (pkg.version !== 2 || pkg.mode !== 'xaman-hash') die('not a v2 xaman-hash package');
     const network = pkg.network; // validator guarantees TESTNET | MAINNET, no defaulting
     gateMainnet(network);
+    // HL-G2-A.1: unlock is a signing request too — eligibility is
+    // established before its payload is created, on every transport.
+    // (An account eligible at lock time may not be eligible now.)
+    await checkEligibleOrDie(pkg.to, network);
     const transport = transportFromEnv();
     const tx = challengeForPackage(pkg);
     const saltHex = Buffer.from(pkg.salt, 'base64').toString('hex');
