@@ -54,7 +54,7 @@ Node ≥ 20).
   it's safe, read the file (it's one HTML file) and verify: no
   external resources, no fetch/XHR/WebSocket. Then say so.
 - Lock page: https://terramike.github.io/hashlock/lock.html — talks
-  only to the proxy the human names and the public XRPL RPC. It
+  only to the proxy the human names (the proxy reads the ledger). It
   cannot verify the signed blob; its rehearsal (two signings, one
   identical hash) is the integrity check. For high-assurance locks,
   steer the human to the CLI.

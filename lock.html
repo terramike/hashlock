@@ -209,11 +209,11 @@
     <details>
       <summary>What does this page talk to?</summary>
       <p>Unlike the unlock page, locking needs help: something has to ask Xaman to create your
-        sign request. This page talks to exactly two places — <strong>the proxy you named above</strong>
-        (which creates sign requests and never sees your file or your key) and the
-        <strong>public XRP Ledger</strong> (to read your account's public signing key, which is
-        public information). Your file is encrypted here, on your device, and the hash you paste
-        never leaves this tab.</p>
+        sign request. This page talks to exactly one place — <strong>the proxy you named
+        above</strong>. The proxy creates sign requests, checks your account on the public
+        XRP Ledger, and reads your account's public signing key (public information) — it
+        never sees your file or your key. Your file is encrypted here, on your device, and
+        the hash you paste never leaves this tab.</p>
       <p>The official copy of this page lives in the open in the
         <a href="https://github.com/terramike/hashlock/blob/main/lock.html" target="_blank" rel="noopener">HashLock repository</a>.
         If you have an AI assistant, ask it to read this page and check who it talks to.</p>
@@ -239,10 +239,6 @@
 
 const HL_LLS = 4294967295;
 const HL_DOMAIN = 'HASHLOCK-SELF-V2:';
-const HL_RPC = {
-  TESTNET: 'https://s.altnet.rippletest.net:51234',
-  MAINNET: 'https://s1.ripple.com:51234',
-};
 
 function hlHexToBytes(hex) {
   if (typeof hex !== 'string') throw new Error('BAD_KEY');
@@ -317,21 +313,24 @@ async function hashlockUnlockBytes(pkg, txidHex, subtle) {
   return new Uint8Array(plain);
 }
 
-/* The account's master signing public key, read from its most recent
-   ledger transaction (public data, via the public RPC). The CLI records
-   the same field from the verified signed blob; here it is best-effort
-   and used only for the unlock-time key-change warning. */
-async function hlFetchSigningPubKey(account, network, fetchFn) {
-  const r = await fetchFn(HL_RPC[network], {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ method: 'account_tx', params: [{ account, limit: 1, ledger_index: 'validated' }] }),
+/* The account's master signing public key, read by the PROXY from the
+   account's most recent ledger transaction (public data). Browsers
+   cannot call the public XRPL RPC directly — its CORS preflight
+   fails — so the proxy, the one server this page talks to, reads it.
+   The CLI records the same field from the verified signed blob; here
+   it is best-effort and used only for the unlock-time key-change
+   warning. */
+async function hlFetchSigningPubKey(proxyBaseUrl, token, account, network, fetchFn) {
+  const r = await fetchFn(proxyBaseUrl + '/pubkey', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Test-Token': token },
+    body: JSON.stringify({ account, network }),
   });
-  const j = await r.json();
-  const tx = j && j.result && j.result.transactions && j.result.transactions[0] && j.result.transactions[0].tx;
-  if (!tx || typeof tx.SigningPubKey !== 'string' || !/^(ED[0-9A-F]{64}|0[23][0-9A-F]{64})$/i.test(tx.SigningPubKey)) {
-    throw new Error('NO_PUBKEY');
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || typeof j.signingPubKey !== 'string') {
+    throw new Error(j.error || 'NO_PUBKEY');
   }
-  return tx.SigningPubKey.toUpperCase();
+  return j.signingPubKey;
 }
 
 /* ---- UI wiring (skipped when this script is loaded headlessly for tests) ---- */
@@ -456,7 +455,7 @@ if (typeof document !== 'undefined' && document.getElementById) {
     try {
       state.txid1 = $('hash1').value.replace(/[\s]/g, '').toLowerCase();
       hlHexToBytes(state.txid1); // validates shape before any work
-      const pub = await hlFetchSigningPubKey($('account').value.trim(), $('network').value, fetch.bind(window));
+      const pub = await hlFetchSigningPubKey(proxyBase(), $('proxyToken').value, $('account').value.trim(), $('network').value, fetch.bind(window));
       // The package salt MUST be the challenge salt from step 3 — it is
       // bound into the signed MemoData the hash came from.
       state.pkg = await hashlockLock({
@@ -487,7 +486,7 @@ if (typeof document !== 'undefined' && document.getElementById) {
       say('status2', e.message === 'BAD_KEY'
         ? "That hash isn't complete — it should be exactly 64 letters and numbers, copied in full from Xaman."
         : e.message === 'NO_PUBKEY'
-          ? "Couldn't read your account's public key from the ledger. Check the account and network, then try again."
+          ? "The proxy couldn't read your account's public key from the ledger. Check the account and network, then try again."
           : 'Locking failed: ' + e.message, 'err');
     }
     $('sealBtn').disabled = false;

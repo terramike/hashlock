@@ -14,8 +14,8 @@ import { parsePackageJson } from '../src/validate-package.mjs';
 
 const html = readFileSync(new URL('../lock.html', import.meta.url), 'utf8');
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
-const load = new Function('crypto', 'document', script + '\nreturn { hashlockLock, hashlockUnlockBytes, hlSaltFromHex, HL_RPC };');
-const { hashlockLock, hashlockUnlockBytes, hlSaltFromHex, HL_RPC } = load(webcrypto, undefined);
+const load = new Function('crypto', 'document', script + '\nreturn { hashlockLock, hashlockUnlockBytes, hlSaltFromHex, hlFetchSigningPubKey };');
+const { hashlockLock, hashlockUnlockBytes, hlSaltFromHex, hlFetchSigningPubKey } = load(webcrypto, undefined);
 
 const TXID = 'C'.repeat(63) + '7';
 const ADDR = 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh';
@@ -53,17 +53,29 @@ test('the package salt is the challenge salt (bound to the signed MemoData)', as
   assert.equal(Buffer.from(pkg.salt, 'base64').toString('hex'), SALT_HEX);
 });
 
-test('the page talks only to named places: user-named proxy + the two public RPC bases', () => {
-  assert.equal(HL_RPC.TESTNET, 'https://s.altnet.rippletest.net:51234');
-  assert.equal(HL_RPC.MAINNET, 'https://s1.ripple.com:51234');
+test('the page talks only to the user-named proxy (no hardcoded RPC hosts)', () => {
+  // Browsers cannot call the public XRPL RPC (CORS preflight fails) —
+  // the pubkey lookup goes through the proxy like everything else.
   const urls = [...html.matchAll(/https:\/\/[a-z0-9.-]+/gi)].map((m) => m[0].toLowerCase());
-  const allowed = new Set([
-    'https://s.altnet.rippletest.net', 'https://s1.ripple.com',
-    'https://github.com', 'https://terramike.github.io',
-  ]);
+  const allowed = new Set(['https://github.com', 'https://terramike.github.io']);
   for (const u of urls) assert.ok(allowed.has(u), 'unexpected external host in lock.html: ' + u);
+  assert.ok(!/ripple\.com|rippletest\.net/.test(html), 'no direct RPC endpoints in the page');
   assert.ok(!/<script[^>]+src=/i.test(html), 'no external scripts');
   assert.ok(!/<link[^>]+href=/i.test(html), 'no external stylesheets/fonts');
+});
+
+test('pubkey lookup goes to the proxy /pubkey route with the token', async () => {
+  const PUB = 'ED' + '44'.repeat(32);
+  let seen = null;
+  const fakeFetch = async (url, init) => {
+    seen = { url, init };
+    return { ok: true, json: async () => ({ signingPubKey: PUB }) };
+  };
+  const out = await hlFetchSigningPubKey('https://proxy.example', 'tok123', ADDR, 'TESTNET', fakeFetch);
+  assert.equal(out, PUB);
+  assert.equal(seen.url, 'https://proxy.example/pubkey');
+  assert.equal(seen.init.headers['X-Test-Token'], 'tok123');
+  assert.deepEqual(JSON.parse(seen.init.body), { account: ADDR, network: 'TESTNET' });
 });
 
 test('both hash fields are masked by default (a screenshot must not leak the key)', () => {

@@ -237,6 +237,31 @@ const CORS_HEADERS = {
   'Access-Control-Max-Age': '86400',
 };
 
+/**
+ * The account's signing public key, read from its most recent validated
+ * transaction. Exists for the browser lock page: browsers cannot call
+ * the public RPC directly (its preflight fails CORS), so the page asks
+ * the proxy — the one server it already talks to. The value is public
+ * ledger data; the browser uses it only for the package's
+ * key-change-warning field. Throws on incomplete evidence, like the
+ * eligibility check.
+ */
+async function signingPubKeyFor(env, account, network) {
+  const base = env.XRPL_RPC_URL || RPC_BASES[network];
+  const { ok, status, json: res } = await upstreamJson(base, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method: 'account_tx', params: [{ account, limit: 1, ledger_index: 'validated' }] }),
+  });
+  if (!ok) throw new Error(`pubkey lookup failed: the ${network} RPC returned status ${status}`);
+  const tx = res?.result?.transactions?.[0]?.tx;
+  const pub = tx?.SigningPubKey;
+  if (typeof pub !== 'string' || !/^(ED[0-9A-F]{64}|0[23][0-9A-F]{64})$/i.test(pub)) {
+    throw new Error(`no signed transaction found for ${account} on ${network} — the account cannot have signed a HashLock challenge`);
+  }
+  return pub.toUpperCase();
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -306,6 +331,27 @@ export default {
         { uuid: j.uuid, signUrl: j.next?.always || null, capability: await capabilityFor(env, j.uuid) },
         200, { noStore: true },
       );
+    }
+
+    if (request.method === 'POST' && url.pathname === '/pubkey') {
+      const bodyRead = await readBodyCapped(request, MAX_BODY_BYTES);
+      if (bodyRead.tooLarge) return json({ error: 'request body too large' }, 413);
+      let body;
+      try { body = JSON.parse(bodyRead.text); } catch { return json({ error: 'body must be JSON' }, 400); }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'body must be an object' }, 400);
+      const keys = Object.keys(body).sort();
+      if (keys.some((k) => !['account', 'network'].includes(k))) {
+        return json({ error: 'only { account, network } are accepted' }, 400);
+      }
+      if (typeof body.account !== 'string' || !ACCOUNT_RE.test(body.account)) {
+        return json({ error: 'account is not a valid rAddress shape' }, 400);
+      }
+      if (body.network !== 'TESTNET' && body.network !== 'MAINNET') {
+        return json({ error: 'network must be TESTNET or MAINNET' }, 400);
+      }
+      try {
+        return json({ signingPubKey: await signingPubKeyFor(env, body.account, body.network) }, 200, { noStore: true });
+      } catch (e) { return json({ error: e.message }, 502); }
     }
 
     const m = url.pathname.match(/^\/result\/([0-9a-f-]{36})$/i);

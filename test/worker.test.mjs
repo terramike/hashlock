@@ -463,3 +463,17 @@ test('CORS: preflight is answered before the token gate, and responses carry the
   assert.equal(r.status, 200);
   assert.equal(r.headers.get('Access-Control-Allow-Origin'), '*');
 });
+
+test('/pubkey: returns the SigningPubKey from the account\u2019s latest tx; fails closed without one', async (t) => {
+  const PUB = 'ED' + '33'.repeat(32);
+  stubUpstream(t, async (url, init) => String(init?.body || '').includes('account_tx')
+    ? new Response(JSON.stringify({ result: { status: 'success', transactions: [{ tx: { SigningPubKey: PUB } }] } }), { status: 200 })
+    : new Response(JSON.stringify({}), { status: 500 }));
+  const r = await worker.fetch(req('POST', '/pubkey', { body: { account: ACCOUNT, network: 'TESTNET' } }), ENV);
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).signingPubKey, PUB);
+
+  stubUpstream(t, async () => new Response(JSON.stringify({ result: { status: 'success', transactions: [] } }), { status: 200 }));
+  const r2 = await worker.fetch(req('POST', '/pubkey', { body: { account: ACCOUNT, network: 'TESTNET' } }), ENV);
+  assert.equal(r2.status, 502);
+});
