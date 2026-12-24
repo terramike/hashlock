@@ -52,6 +52,10 @@
     border: 0; border-radius: 10px; background: #2f7df6; color: #fff; cursor: pointer;
   }
   button:disabled { opacity: 0.45; cursor: default; }
+  .showtoggle {
+    width: auto; margin: 0 0 0 6px; padding: 2px 10px; font-size: 12.5px; font-weight: 600;
+    background: transparent; border: 1px solid rgba(140,170,210,0.5); color: inherit; border-radius: 20px;
+  }
   .status { margin: 14px 0 0; min-height: 22px; line-height: 1.5; text-align: center; }
   .status.err { color: #ff8f8f; }
   .status.ok { color: #6fe3a1; }
@@ -152,9 +156,11 @@
 
     <div class="panel">
       <label for="key">Unlock key</label>
-      <input type="text" id="key" placeholder="Paste the 64-character key" autocomplete="off"
+      <input type="password" id="key" placeholder="Paste the 64-character key" autocomplete="off"
              autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="text">
-      <p class="hint">The key is 64 letters and numbers. Paste the whole thing — extra spaces are fine.</p>
+      <p class="hint">The key is 64 letters and numbers, and it stays hidden while you type —
+        that's deliberate, so a screenshot can't leak it. Paste the whole thing; extra spaces are fine.
+        <button type="button" class="showtoggle" id="keyToggle">Show key</button></p>
 
       <button id="go" disabled>Unlock my file</button>
       <p class="status" id="status" role="status"></p>
@@ -299,6 +305,11 @@ if (typeof document !== 'undefined' && document.getElementById) {
   for (const ev of ['dragleave']) drop.addEventListener(ev, (e) => { e.preventDefault(); });
   drop.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) takeFile(f); });
   keyIn.addEventListener('input', refresh);
+  $('keyToggle').addEventListener('click', () => {
+    const show = keyIn.type === 'password';
+    keyIn.type = show ? 'text' : 'password';
+    $('keyToggle').textContent = show ? 'Hide key' : 'Show key';
+  });
 
   go.addEventListener('click', async () => {
     if (!pkg) return;

@@ -65,3 +65,8 @@ test('the page talks only to named places: user-named proxy + the two public RPC
   assert.ok(!/<script[^>]+src=/i.test(html), 'no external scripts');
   assert.ok(!/<link[^>]+href=/i.test(html), 'no external stylesheets/fonts');
 });
+
+test('both hash fields are masked by default (a screenshot must not leak the key)', () => {
+  assert.match(html, /<input type="password" id="hash1"/);
+  assert.match(html, /<input type="password" id="hash2"/);
+});

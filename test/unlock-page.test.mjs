@@ -68,3 +68,8 @@ test('the page makes no network-capable references (recipient safety invariant)'
   assert.ok(!/XMLHttpRequest|WebSocket|EventSource|sendBeacon/.test(html), 'no other network APIs');
   assert.ok(!/<img[^>]+src=/i.test(html), 'no external images');
 });
+
+test('the key field is masked by default (a screenshot must not leak the key)', () => {
+  assert.match(html, /<input type="password" id="key"/);
+  assert.match(html, /id="keyToggle"/);
+});
