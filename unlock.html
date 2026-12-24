@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HashLock — open a locked file</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    margin: 0; min-height: 100vh; display: flex; align-items: flex-start; justify-content: center;
+    background: radial-gradient(1200px 800px at 50% -10%, #1b2a44 0%, #0b111e 55%, #070b13 100%);
+    color: #eef2f7; padding: 28px 16px 56px;
+  }
+  .wrap { width: 100%; max-width: 520px; text-align: center; }
+  h1 { font-size: 27px; margin: 0 0 4px; letter-spacing: 0.3px; }
+  .sub { margin: 0 auto 8px; max-width: 44ch; opacity: 0.88; line-height: 1.5; }
+
+  /* ---- the vault ---- */
+  .vaultbox { width: min(320px, 82vw); margin: 10px auto 2px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .vaultbox:focus-visible { outline: 2px solid #6db3ff; outline-offset: 4px; border-radius: 50%; }
+  #ringSpin { transform-origin: 150px 150px; }
+  .vault.working #ringSpin { animation: spin 2.6s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .vault #ringGlow { opacity: 0.25; transition: opacity .5s; }
+  .vault.armed #ringGlow { opacity: 1; }
+  .vault #doorL, .vault #doorR { transition: transform 1.15s cubic-bezier(.7,0,.25,1), opacity 1.15s; }
+  .vault.open #doorL { transform: translateX(-118px); opacity: .92; }
+  .vault.open #doorR { transform: translateX(118px); opacity: .92; }
+  .vault #vaultIn { opacity: 0; transition: opacity .8s .35s; }
+  .vault.open #vaultIn { opacity: 1; }
+  .vault.error { animation: shake .45s ease-in-out; }
+  @keyframes shake { 0%,100%{transform:translateX(0)} 20%{transform:translateX(-9px)} 40%{transform:translateX(8px)} 60%{transform:translateX(-6px)} 80%{transform:translateX(4px)} }
+  .vault.error #ringGlow { opacity: 1; stroke: #ff6b6b; }
+  .vaultStatus { min-height: 24px; font-size: 15px; letter-spacing: .4px; opacity: .9; margin: 2px 0 6px; }
+  .tapHint { font-size: 13.5px; opacity: .72; margin: 0 0 6px; }
+
+  .facts { display: none; margin: 12px auto 0; max-width: 420px; font-size: 14px; line-height: 1.65; text-align: left; }
+  .facts dt { float: left; clear: left; width: 92px; opacity: 0.7; }
+  .facts dd { margin: 0 0 2px 100px; word-break: break-all; }
+  .panel { max-width: 460px; margin: 0 auto; text-align: left; }
+  label { display: block; margin: 20px 0 6px; font-weight: 600; }
+  .hint { font-size: 13px; opacity: 0.75; margin: 4px 0 0; line-height: 1.45; }
+  input[type="text"] {
+    width: 100%; padding: 12px; font-size: 15px; border-radius: 10px;
+    border: 1px solid rgba(140,170,210,0.5); background: rgba(255,255,255,0.05); color: inherit;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  button {
+    width: 100%; margin-top: 18px; padding: 14px; font-size: 17px; font-weight: 700;
+    border: 0; border-radius: 10px; background: #2f7df6; color: #fff; cursor: pointer;
+  }
+  button:disabled { opacity: 0.45; cursor: default; }
+  .status { margin: 14px 0 0; min-height: 22px; line-height: 1.5; text-align: center; }
+  .status.err { color: #ff8f8f; }
+  .status.ok { color: #6fe3a1; }
+  details { margin: 24px auto 0; max-width: 460px; font-size: 14px; line-height: 1.55; text-align: left; }
+  summary { cursor: pointer; font-weight: 600; }
+  .foot { margin: 18px auto 0; max-width: 460px; font-size: 13px; opacity: 0.7; line-height: 1.5; }
+  a { color: #6db3ff; }
+</style>
+</head>
+<body>
+  <main class="wrap">
+    <h1>HashLock</h1>
+    <p class="sub">Someone locked a file for you. To open it you need two things:
+      the <strong>locked file</strong> they sent, and the <strong>unlock key</strong> they sent separately.
+      No account, no install, nothing to sign up for.</p>
+
+    <div class="vaultbox" id="drop" role="button" tabindex="0" aria-label="Choose the locked file">
+      <svg class="vault" id="vault" viewBox="0 0 300 300" width="100%" aria-hidden="true">
+        <defs>
+          <radialGradient id="metal" cx="38%" cy="34%" r="80%">
+            <stop offset="0%" stop-color="#5a6c86"/><stop offset="55%" stop-color="#33415573"/>
+            <stop offset="56%" stop-color="#39485e"/><stop offset="100%" stop-color="#1d2735"/>
+          </radialGradient>
+          <radialGradient id="metalR" cx="62%" cy="34%" r="80%">
+            <stop offset="0%" stop-color="#5a6c86"/><stop offset="100%" stop-color="#1d2735"/>
+          </radialGradient>
+          <radialGradient id="innerGlow" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#1d4d33"/><stop offset="70%" stop-color="#0f2c1e"/>
+            <stop offset="100%" stop-color="#08170f"/>
+          </radialGradient>
+          <clipPath id="clipL"><path d="M150,34 A116,116 0 0,0 150,266 Z"/></clipPath>
+          <clipPath id="clipR"><path d="M150,34 A116,116 0 0,1 150,266 Z"/></clipPath>
+        </defs>
+
+        <!-- housing -->
+        <circle cx="150" cy="150" r="147" fill="#0d141f" stroke="#3a4a61" stroke-width="2"/>
+        <circle cx="150" cy="150" r="138" fill="none" stroke="#263449" stroke-width="10"/>
+        <!-- bolts -->
+        <g fill="#54687f">
+          <circle cx="150" cy="14" r="4"/><circle cx="246" cy="54" r="4"/><circle cx="286" cy="150" r="4"/>
+          <circle cx="246" cy="246" r="4"/><circle cx="150" cy="286" r="4"/><circle cx="54" cy="246" r="4"/>
+          <circle cx="14" cy="150" r="4"/><circle cx="54" cy="54" r="4"/>
+        </g>
+        <!-- rotating segmented ring -->
+        <g id="ringSpin">
+          <circle cx="150" cy="150" r="128" fill="none" stroke="#42536b" stroke-width="7"
+                  stroke-dasharray="26 14"/>
+        </g>
+        <circle id="ringGlow" cx="150" cy="150" r="128" fill="none" stroke="#57b6ff" stroke-width="7"
+                stroke-dasharray="26 14" stroke-dashoffset="20" opacity="0.25"/>
+
+        <!-- vault interior (revealed when the door opens) -->
+        <g id="vaultIn">
+          <circle cx="150" cy="150" r="116" fill="url(#innerGlow)"/>
+          <path d="M118,152 L142,176 L186,128" fill="none" stroke="#6fe3a1" stroke-width="11"
+                stroke-linecap="round" stroke-linejoin="round"/>
+          <text id="vaultInText" x="150" y="216" text-anchor="middle" fill="#c9f5da"
+                font-size="14.5" font-family="inherit">OPEN</text>
+        </g>
+
+        <!-- door, left half -->
+        <g id="doorL">
+          <path d="M150,34 A116,116 0 0,0 150,266 Z" fill="url(#metal)" stroke="#121a26" stroke-width="2"/>
+          <g clip-path="url(#clipL)" stroke="#141d2b" stroke-width="21" stroke-linecap="square">
+            <line x1="86" y1="86" x2="214" y2="214"/><line x1="214" y1="86" x2="86" y2="214"/>
+          </g>
+          <g clip-path="url(#clipL)" stroke="#7d92ad" stroke-width="3.5" opacity="0.55">
+            <line x1="86" y1="86" x2="214" y2="214"/><line x1="214" y1="86" x2="86" y2="214"/>
+          </g>
+          <path d="M150,58 A92,92 0 0,0 150,242" fill="none" stroke="#0f1722" stroke-width="3" opacity="0.6"/>
+        </g>
+        <!-- door, right half -->
+        <g id="doorR">
+          <path d="M150,34 A116,116 0 0,1 150,266 Z" fill="url(#metalR)" stroke="#121a26" stroke-width="2"/>
+          <g clip-path="url(#clipR)" stroke="#141d2b" stroke-width="21" stroke-linecap="square">
+            <line x1="86" y1="86" x2="214" y2="214"/><line x1="214" y1="86" x2="86" y2="214"/>
+          </g>
+          <g clip-path="url(#clipR)" stroke="#7d92ad" stroke-width="3.5" opacity="0.55">
+            <line x1="86" y1="86" x2="214" y2="214"/><line x1="214" y1="86" x2="86" y2="214"/>
+          </g>
+          <path d="M150,58 A92,92 0 0,1 150,242" fill="none" stroke="#0f1722" stroke-width="3" opacity="0.6"/>
+        </g>
+        <!-- hub -->
+        <circle cx="150" cy="150" r="17" fill="#101927" stroke="#7d92ad" stroke-width="2.5"/>
+        <circle cx="150" cy="150" r="5.5" fill="#57b6ff"/>
+      </svg>
+    </div>
+    <p class="vaultStatus" id="vaultStatus">THE VAULT IS LOCKED</p>
+    <p class="tapHint">Tap the vault (or drop the locked file anywhere on it) — the file ends in <code>.hashlock.json</code></p>
+    <input type="file" id="picker" accept=".json,application/json" hidden>
+
+    <dl class="facts" id="facts">
+      <dt>File</dt><dd id="f-name">—</dd>
+      <dt>Locked for</dt><dd id="f-to">—</dd>
+      <dt>Network</dt><dd id="f-net">—</dd>
+      <dt>Locked on</dt><dd id="f-date">—</dd>
+    </dl>
+
+    <div class="panel">
+      <label for="key">Unlock key</label>
+      <input type="text" id="key" placeholder="Paste the 64-character key" autocomplete="off"
+             autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="text">
+      <p class="hint">The key is 64 letters and numbers. Paste the whole thing — extra spaces are fine.</p>
+
+      <button id="go" disabled>Unlock my file</button>
+      <p class="status" id="status" role="status"></p>
+    </div>
+
+    <details>
+      <summary>How do I know this page is safe?</summary>
+      <p>Everything happens <strong>on your device</strong>. This page is a single file that makes
+        no network calls at all — it cannot send your file or your key anywhere. Turn off your
+        Wi-Fi and it still works.</p>
+      <p>Don't take that on faith: the page's code is short enough to read, and the official copy
+        lives in the open in the
+        <a href="https://github.com/terramike/hashlock/blob/main/unlock.html" target="_blank" rel="noopener">HashLock repository</a>.
+        If you have an AI assistant, ask it to read this page and confirm it talks to no one —
+        that's a fair check and it will pass it.</p>
+      <p>One warning that matters: the unlock key is the <em>only</em> thing protecting the file.
+        Anyone who has both the locked file and the key can open it — so don't forward the key
+        to anyone you wouldn't send the file itself to.</p>
+    </details>
+
+    <p class="foot">HashLock — lock a file to a wallet. The sender locked this file with their
+      XRPL wallet's signature; the key they gave you is the proof. Vault door in the spirit of
+      the XAO Passport.</p>
+  </main>
+
+<script>
+'use strict';
+/* HashLock v2 unlock — pure WebCrypto port of src/lib-v2.mjs (unlockXaman).
+   Derivation, byte for byte: key = HKDF-SHA256(ikm = txid bytes, salt = package
+   salt, info = "hashlock-v2-xaman", 32 bytes); AES-256-GCM, nonce = package
+   fileNonce, tag = final 16 bytes of fileCt, AAD = "hashlock:v2:xaman-hash:<to>".
+   This page performs NO network requests. */
+
+function hlHexToBytes(hex) {
+  if (typeof hex !== 'string') throw new Error('BAD_KEY');
+  const h = hex.replace(/[\s]/g, '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(h)) throw new Error('BAD_KEY');
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+function hlB64ToBytes(b64) {
+  if (typeof b64 !== 'string') throw new Error('BAD_PACKAGE');
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/* Validate the shape of a parsed package the way a recipient needs:
+   right kind of file, right fields, right sizes. Throws Error codes
+   the UI translates into plain language. */
+function hlCheckPackage(pkg) {
+  if (!pkg || typeof pkg !== 'object') throw new Error('NOT_HASHLOCK');
+  if (pkg.format !== 'hashlock') throw new Error('NOT_HASHLOCK');
+  if (pkg.version === 1) throw new Error('V1_PACKAGE');
+  if (pkg.version !== 2 || pkg.mode !== 'xaman-hash') throw new Error('NOT_HASHLOCK');
+  for (const f of ['to', 'salt', 'fileNonce', 'fileCt']) {
+    if (typeof pkg[f] !== 'string' || pkg[f].length === 0) throw new Error('BAD_PACKAGE');
+  }
+  const salt = hlB64ToBytes(pkg.salt);
+  const nonce = hlB64ToBytes(pkg.fileNonce);
+  const ct = hlB64ToBytes(pkg.fileCt);
+  if (salt.length !== 16 || nonce.length !== 12 || ct.length < 16) throw new Error('BAD_PACKAGE');
+  return { salt, nonce, ct };
+}
+
+async function hashlockUnlock(pkg, txidHex, subtle) {
+  subtle = subtle || (typeof crypto !== 'undefined' && crypto.subtle);
+  if (!subtle) throw new Error('NO_CRYPTO');
+  const { salt, nonce, ct } = hlCheckPackage(pkg);
+  const ikm = hlHexToBytes(txidHex);
+  const enc = new TextEncoder();
+  const hkdfKey = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+  const keyBits = await subtle.deriveBits(
+    { name: 'HKDF', hash: 'SHA-256', salt, info: enc.encode('hashlock-v2-xaman') },
+    hkdfKey, 256);
+  const aesKey = await subtle.importKey('raw', keyBits, { name: 'AES-GCM' }, false, ['decrypt']);
+  let plain;
+  try {
+    plain = await subtle.decrypt(
+      { name: 'AES-GCM', iv: nonce, additionalData: enc.encode('hashlock:v2:xaman-hash:' + pkg.to), tagLength: 128 },
+      aesKey, ct);
+  } catch (e) {
+    throw new Error('WRONG_KEY');
+  }
+  return new Uint8Array(plain);
+}
+
+/* ---- UI wiring (skipped when this script is loaded headlessly for tests) ---- */
+if (typeof document !== 'undefined' && document.getElementById) {
+  const $ = (id) => document.getElementById(id);
+  const drop = $('drop'), picker = $('picker'), facts = $('facts'), keyIn = $('key'),
+        go = $('go'), status = $('status'), vault = $('vault'), vaultStatus = $('vaultStatus');
+  let pkg = null;
+
+  const PLAIN = {
+    NOT_HASHLOCK: "That doesn't look like a HashLock file. Choose the file that ends in .hashlock.json.",
+    V1_PACKAGE: "This file was locked with the older seed method — it can't be opened on this page. Ask the sender about the HashLock tool, or for a Xaman-locked copy.",
+    BAD_PACKAGE: "That file looks damaged or incomplete. Ask the sender to send it again.",
+    BAD_KEY: "That key isn't complete — it should be exactly 64 letters and numbers. Check you pasted the whole thing.",
+    WRONG_KEY: "That key doesn't open this file. Make sure it's the key that was sent for THIS file, pasted in full.",
+    NO_CRYPTO: "This browser is too old to open locked files. Try a current browser.",
+  };
+  const say = (msg, cls) => { status.textContent = msg; status.className = 'status ' + (cls || ''); };
+  const vaultSay = (t) => { vaultStatus.textContent = t; };
+  const refresh = () => { go.disabled = !(pkg && keyIn.value.trim().length > 0); };
+  const denied = () => {
+    vault.classList.remove('working'); vault.classList.add('error');
+    setTimeout(() => vault.classList.remove('error'), 600);
+  };
+
+  async function takeFile(file) {
+    say('');
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      hlCheckPackage(parsed);
+      pkg = parsed;
+      $('f-name').textContent = pkg.filename || '(unnamed)';
+      $('f-to').textContent = pkg.to;
+      $('f-net').textContent = pkg.network || '—';
+      $('f-date').textContent = pkg.created ? new Date(pkg.created).toLocaleString() : '—';
+      facts.style.display = 'block';
+      vault.classList.remove('open'); vault.classList.add('armed');
+      vaultSay('FILE LOADED — VAULT ARMED');
+      say('Locked file loaded. Now paste the unlock key.', '');
+    } catch (e) {
+      pkg = null; facts.style.display = 'none';
+      vault.classList.remove('armed', 'open');
+      vaultSay('THE VAULT IS LOCKED'); denied();
+      say(PLAIN[e.message] || PLAIN.NOT_HASHLOCK, 'err');
+    }
+    refresh();
+  }
+
+  drop.addEventListener('click', () => picker.click());
+  drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') picker.click(); });
+  picker.addEventListener('change', () => { if (picker.files[0]) takeFile(picker.files[0]); });
+  for (const ev of ['dragover', 'dragenter']) drop.addEventListener(ev, (e) => { e.preventDefault(); vault.classList.add('armed'); });
+  for (const ev of ['dragleave']) drop.addEventListener(ev, (e) => { e.preventDefault(); });
+  drop.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) takeFile(f); });
+  keyIn.addEventListener('input', refresh);
+
+  go.addEventListener('click', async () => {
+    if (!pkg) return;
+    go.disabled = true; say('Opening…', '');
+    vault.classList.add('working'); vaultSay('WORKING…');
+    try {
+      const bytes = await hashlockUnlock(pkg, keyIn.value);
+      const name = (pkg.filename || 'unlocked-file').replace(/[\\/]/g, '_');
+      const blob = new Blob([bytes], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      vault.classList.remove('working'); vault.classList.add('open');
+      $('vaultInText').textContent = name.length > 26 ? 'OPEN' : name;
+      vaultSay('VAULT OPEN');
+      say('Done — your file is downloading: ' + name + '. If it didn\'t start, tap Unlock again.', 'ok');
+    } catch (e) {
+      denied(); vaultSay('ACCESS DENIED');
+      say(PLAIN[e.message] || 'Something went wrong opening this file.', 'err');
+    }
+    refresh();
+  });
+}
+</script>
+</body>
+</html>

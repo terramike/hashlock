@@ -193,6 +193,12 @@ section): package + hash opens the file for whoever holds both,
 with no account and no expiry, so send the hash through a different
 channel than the package and treat it like the file itself.
 
+Recipients don't need this setup at all — send them the
+**[live unlock page](https://terramike.github.io/hashlock/unlock.html)**:
+they drop the package in, paste the hash, and download the opened
+file. The page is a single self-contained file (`unlock.html` in the
+repo) that runs entirely on their device.
+
 ## Troubleshooting
 
 - **`no Xaman transport configured`** — neither the direct variables

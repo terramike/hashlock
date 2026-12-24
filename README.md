@@ -167,6 +167,12 @@ exists precisely because of that; it is normal, not an error.
 
 ## Sharing a locked file
 
+Your recipient needs nothing installed: point them at the
+**[live unlock page](https://terramike.github.io/hashlock/unlock.html)**
+(source: `unlock.html` in this repo — a single file that makes no
+network calls; they drop the package in, paste the key, and the
+vault opens).
+
 Send the `.hashlock.json` package anywhere you like — it's
 ciphertext. To let someone open it, they also need **the hash**.
 Package + hash = the file opens, for whoever holds both, with no
