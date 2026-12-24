@@ -1,0 +1,124 @@
+# HashLock
+
+**Sign it in Xaman. Only your key opens it.** (Named by Mike, 2026-12-24 —
+the lock literally is a hash: the file key is derived from the hash of your
+signed transaction. The on-chain MemoType tag still reads `SigLock`, the
+working name from the first live test — it's part of the signed bytes, and
+signed bytes don't get renamed.)
+
+Lock a file to an XRPL **rAddress**: only whoever holds the key behind that
+address can open it. v1 is for **seed-held, Ed25519** wallets. v2 is for
+**Xaman-held** accounts (any key type): you sign a pinned, never-submitted
+transaction in Xaman and the *hash* of the signed transaction becomes the
+file key — see the v2 section below and `docs/v2-spec.md`.
+
+> Working name only. This is not SIGNET (the physical-key platform) and not
+> the agent-work-token spec — separate lanes.
+
+## The two modes
+
+**Lock to someone (`ecdh`)** — the sender knows only the recipient's public
+key + rAddress (the pubkey is public on-chain for any account that has
+signed; an address alone is a one-way hash of it, so the pubkey has to come
+from somewhere). The recipient's Ed25519 key is converted to Curve25519, an
+ephemeral X25519 exchange wraps a random file key, and the rAddress is bound
+into the file encryption as authenticated data — a package can't be
+re-pointed at a different address.
+
+**Lock to yourself (`self-sig`)** — a deterministic Ed25519 signature over a
+domain-separated challenge (`SIGLOCK-SELF-V1:` + a per-file salt stored in
+the package) is HKDF'd into the file key. No key is stored anywhere;
+re-signing the same challenge re-derives it. v2 adapts this pattern to
+Xaman — keyed on the signed transaction's *hash* instead of the raw
+signature; see the v2 section below.
+
+Crypto: AES-256-GCM throughout, HKDF-SHA256 for key derivation,
+@noble/curves for the Ed25519/X25519 work.
+
+## Use
+
+```sh
+npm install
+npm test            # 13 tests, incl. the negative cases
+
+node src/cli.mjs gen    --out wallet.json                       # throwaway wallet (0600)
+node src/cli.mjs lock   --in file.txt --out file.hashlock.json \
+                        --recipient wallet.json                 # or --to <rAddress> --pubkey <ED…hex>
+node src/cli.mjs lock   --in file.txt --out file.hashlock.json \
+                        --self --seed-file wallet.json
+node src/cli.mjs unlock --in file.hashlock.json --out file.txt \
+                        --seed-file wallet.json
+node src/cli.mjs info   --in file.hashlock.json
+```
+
+Seeds are read from `--seed-file` or `$HASHLOCK_SEED` — never a CLI argument
+(arguments land in shell history). Package metadata includes the original
+filename unless `--no-name` is passed.
+
+## Package format (v1)
+
+JSON: `format`, `version`, `mode` (`ecdh` | `self-sig`), `to` (rAddress),
+`filename`, `size`, `created`, plus base64 key/ciphertext fields. The full
+field list is in `src/lib.mjs`.
+
+## v2 — Xaman-held accounts (hash-keyed)
+
+Full spec: `docs/v2-spec.md`. The short version:
+
+- `lock-xaman` creates a Xaman payload carrying a pinned, no-op AccountSet
+  whose Memo holds a per-file challenge. You sign it (sign-only — nothing
+  is submitted, no fee). The CLI verifies the returned blob field-by-field,
+  then derives the file key from the signed transaction's **hash** via
+  HKDF-SHA256 and encrypts with AES-256-GCM.
+- An optional **rehearsal** (`--rehearsal`, off by default) signs the
+  identical challenge a second time right after locking and compares the
+  displayed hash — proof the unlock works, for files that warrant it.
+- `unlock-xaman` recreates the identical payload; you sign and paste the
+  displayed hash. That hash *is* the key material: it is never stored in
+  the package, never logged, and is accepted only via `$HASHLOCK_UNLOCK_HASH`
+  or an interactive prompt — never a CLI argument. Once it has the hash,
+  the tool deletes the payload, so spent requests don't pile up in your
+  Xaman Events.
+- Transport: your own Xaman app credentials, direct or through a
+  user-hosted proxy Worker (`xaman-proxy/`) when the agent's network can't
+  reach the Xaman API. Mainnet flows require `HASHLOCK_ALLOW_MAINNET=1`.
+
+```sh
+node src/cli.mjs lock-xaman   --in file.txt --out file.hashlock.json \
+                              --account <rAddress> --network TESTNET
+node src/cli.mjs unlock-xaman --in file.hashlock.json --out file.txt
+```
+
+**v2 risks (short form of spec §9):** v2 depends on Xaman signing the
+pinned fields unchanged, signing deterministically, and displaying the tx
+hash after signing — all verified live on testnet 2026-12-23 (zero field
+mutations; the production challenge's hash identical across 3 signings;
+full lock → rehearsal → unlock loop byte-identical). A future Xaman
+change to any of these can brick v2 files. Rotating the account's signing
+key (regular key, master disable) after lock also bricks the file; the
+package records the lock-time signing key so the CLI can warn. Identical
+repeat payloads are often *not* delivered back by the platform — the
+hash-paste flow exists precisely because of that; it is normal, not an
+error.
+
+## Limits — read before trusting it
+
+- **v1 is Ed25519 / seed-held only.** secp256k1 XRPL accounts are rejected
+  explicitly in v1; the Curve25519 conversion and signature determinism are
+  Ed25519 properties. (v2 is key-type agnostic — the signature is never
+  used directly, only its hash.)
+- **No key, no file.** Lose the seed (v1) or the signing key behind the
+  account (v2) and the file is gone. There is no recovery wrap.
+- **Not audited.** Local proofs (`~/workspace/sigcrypt-proof/`), this
+  package's tests, and the 2026-12-23 live testnet runs are the whole
+  evidence base. Throwaway keys / testnet only until Mike says otherwise;
+  nothing here has touched a real wallet or mainnet.
+
+## Status
+
+v1 built and tested 2026-12-23 (13/13 tests, CLI smoke test byte-identical
+in both modes, wrong-wallet unlock rejected). v2 spec'd and built the same
+night after a live Xaman testnet test: 25/25 tests total, and a full
+production-path testnet loop (lock → rehearsal → unlock) completed
+byte-identical through the shipped CLI. Nothing published, pushed, or
+announced; first mainnet lock awaits Mike's separate go.

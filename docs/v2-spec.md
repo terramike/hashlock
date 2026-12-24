@@ -1,0 +1,230 @@
+# HashLock v2 — Xaman signing (hash-keyed) — SPEC v1.0
+
+**Name: HashLock** (Mike, 2026-12-24 — self-explanatory beats clever; the
+file key literally is derived from the hash). One frozen exception: the
+challenge's `MemoType` is the literal string `SigLock`, the working name
+in the signed bytes of the first live test (2026-12-23). It is a wire
+constant, verified against real Xaman fixtures; brand names never rename
+signed data.
+
+**Status:** spec for production build. Authorized by Mike 2026-12-23 ("spec it
+and prep it for production") after the live testnet test the same night
+(receipt: `xaman-test/receipt-2026-12-23.json`, research: `docs/v2-xaman-research.md`).
+**Gates that remain Mike's, unchanged:** nothing published or pushed without
+his word; the first live *mainnet* lock is a separate go; seeds/keys never in
+chat; `~/.xrpl/policy.json` untouched.
+
+## 1. What v2 is
+
+HashLock v1 locks a file to a seed-held Ed25519 wallet. v2 locks a file to a
+**Xaman-held account** — any key type (Ed25519 or secp256k1), no seed ever
+leaves the phone. The user signs a crafted, never-submitted transaction in
+Xaman; the **hash of the signed transaction** is HKDF'd into the file key.
+
+Why the hash and not the signature (the design pivot, proven 2026-12-23):
+Xaman's platform reliably delivers the signed blob for a payload's *first*
+signing, but identical-repeat payloads signed successfully on-device were
+not delivered back (0/3 across the live test). The app, however, **displays
+the transaction hash after every signing** — 8/8 signings of the test
+challenge showed the identical, verified hash. The hash commits to the
+signature, so it is equivalent key material — and it is available on every
+unlock, delivered or not.
+
+## 2. The challenge transaction (pinned, byte-exact)
+
+```json
+{
+  "TransactionType": "AccountSet",
+  "Account": "<rAddress>",
+  "Sequence": 0,
+  "Fee": "12",
+  "LastLedgerSequence": 100000000,
+  "Memos": [{ "Memo": {
+      "MemoType":  hex("HashLock"),
+      "MemoData":  hex("HASHLOCK-SELF-V2:" + hex(salt))
+  }}]
+}
+```
+
+- `salt` = 16 random bytes per file, generated at lock, stored in the package
+  (base64). Its lowercase hex form (32 chars) goes in the Memo.
+- **No `Flags` field.** Xaman rejects one on AccountSet (error 622, live
+  2026-12-23); the signer applies tfFullyCanonicalSig itself.
+- Sequence 0 + far-future LastLedgerSequence: on any account whose start
+  sequence is past 0 the blob can never validate — unsubmittable by
+  construction. Payloads are always created `submit: false`.
+- Every field above is part of the signed bytes; any change changes the
+  hash and therefore the key. The package stores everything needed to
+  rebuild this transaction byte-identically (account, salt, network).
+
+## 3. Key derivation
+
+```
+txidBytes = SHA-512Half( 0x54584E00 ‖ signedBlobBytes )     // the XRPL tx id
+fileKey   = HKDF-SHA256( ikm = txidBytes, salt = salt,
+                         info = "siglock-v2-xaman", len = 32 )
+cipher    = AES-256-GCM, random 12-byte nonce,
+            AAD = "siglock:v2:xaman-hash:<rAddress>"
+```
+
+## 4. The txid is a bearer secret
+
+The txid **is** the key source. Therefore:
+
+- It is **never stored** in the package, a receipt, a log, or a file.
+- It is held in memory only, for the duration of one lock/unlock operation.
+- At unlock it travels exactly one hop: Xaman screen → user → their agent
+  (paste), the same hop a seed would take, except it is single-purpose and
+  worthless for anything except this one file.
+- CLI input only via `$HASHLOCK_UNLOCK_HASH` or an interactive prompt —
+  never a command-line argument (same rule as seeds).
+- Anyone holding a package **and** its txid can open the file. The package
+  alone reveals nothing (see §6 for what it does contain).
+
+## 5. Flows
+
+### 5.1 Lock
+1. Agent generates the salt, builds the challenge (§2), creates a Xaman
+   payload (`submit:false`, `expire:15`, `force_network` = package network)
+   using the user's own Xaman app credentials (§7).
+2. User opens the payload in Xaman (account + network matching the package)
+   and signs. Nothing is submitted; no fee; no account change.
+3. Agent polls for the resolved payload and takes `response.hex`. On this
+   first signing, delivery is the reliable path (2/2 live).
+4. Agent verifies the blob before trusting it — all four checks mandatory:
+   a. every pinned field matches the sent transaction exactly (no mutation);
+   b. `SigningPubKey` derives to the account (both key types supported);
+   c. the signature verifies over the signing hash;
+   d. the recomputed txid equals the platform-reported `txid`.
+   Any failure → abort, no package written.
+5. Agent derives the key (§3), encrypts, writes the package (§6). The txid
+   is dropped from memory.
+6. **Rehearsal (OPT-IN, `--rehearsal` — Mike ruled 2026-12-24: streamlined
+   by default, no rehearsal):** agent immediately creates a second,
+   identical payload; user signs again and pastes the displayed hash;
+   agent compares it (in memory) to the lock hash. Match → the file's
+   unlock path is proven before the user relies on it. Mismatch → abort
+   and destroy the package. Available for high-value files; never the
+   default flow.
+
+### 5.2 Unlock
+1. Agent reads the package, rebuilds the challenge byte-identically,
+   creates a payload, user signs in Xaman.
+2. Xaman displays the hash. User pastes it to the agent.
+   (If the payload happens to resolve with a blob, the agent extracts the
+   txid itself and the paste is unnecessary — same key either way.)
+3. Agent normalizes the hash (trim, uppercase, must be 64 hex chars),
+   derives the key, decrypts. GCM authentication is the verdict: success =
+   the right key behind the right account signed; failure = clean error,
+   nothing written.
+4. **Events cleanup:** the moment the agent has the hash, it DELETEs the
+   payload (best-effort). A signed request that never resolves otherwise
+   lingers in the user's Xaman Events until expiry — observed live
+   2026-12-23 ("still stuck in Events"); with the hash in hand the request
+   is spent, so the product clears it itself.
+
+## 6. Package format (v2)
+
+```json
+{
+  "format": "siglock", "version": 2, "mode": "xaman-hash",
+  "to": "<rAddress>",
+  "network": "TESTNET" | "MAINNET",
+  "signingPubKey": "<hex, as returned at lock — public, on-chain data>",
+  "filename": "<optional>", "size": 0, "created": "<ISO>",
+  "salt": "<base64 16B>", "fileNonce": "<base64 12B>", "fileCt": "<base64>"
+}
+```
+
+`signingPubKey` is recorded so unlock can warn *before* signing if the
+account's current key differs from the lock-time key (e.g. a regular-key
+rotation — which changes the signature, the hash, and bricks the file; the
+warning is the user's chance to switch back first). It is public data and
+is **not** key material: the key comes only from the txid (§4).
+
+## 7. Credentials & transport (per-user, local-first)
+
+- Payload creation needs a Xaman app API key/secret pair. Following the
+  Airlock rule — individuals run their own — **each user supplies their own
+  Xaman app credentials** to their own agent: `$XAMAN_API_KEY` /
+  `$XAMAN_API_SECRET`, or the vault. Never in a package, never logged.
+  (A leaked pair can only create sign requests; it cannot sign or move
+  funds.)
+- Transport: direct to `https://xaman.app/api/v1/platform/payload` when the
+  agent's network can reach it. When it cannot (this VM's egress is
+  WAF-blocked by xumm.app, proven 2026-12-12 and again 2026-12-23), the
+  agent talks to a **user-hosted proxy**: `xaman-proxy/worker.mjs`, a thin
+  token-gated Cloudflare Worker the user deploys to *their own* Cloudflare
+  account with *their own* Xaman secrets as Worker secrets. Agent-side
+  config: `$HASHLOCK_XAMAN_PROXY_URL` + `$HASHLOCK_XAMAN_PROXY_TOKEN`.
+  The proxy holds no state and sees only payload traffic.
+- The agent never signs anything. Signing happens only in the user's Xaman,
+  by the user's hand, per payload.
+
+## 8. Key-type support
+
+v2 is key-type agnostic — the signature is never used directly, only its
+hash. Ed25519 and secp256k1 accounts both work (the live test account is
+secp256k1). Determinism is required either way: it is a spec guarantee for
+Ed25519 and demonstrated stack behavior (RFC 6979-style, 8/8 identical
+hashes) for Xaman's secp256k1 signing. Tangem-backed accounts are out of
+scope until separately tested (the documented LLS-overrule case was
+Tangem).
+
+## 9. Risks (stated, not buried)
+
+1. **Vendor behavior.** v2 depends on Xaman (a) signing the pinned fields
+   without mutation — verified tonight, both blobs clean, LLS preserved;
+   (b) deterministic signing — verified 8/8 tonight; (c) displaying the tx
+   hash after signing — verified 7/7 repeat displays tonight. A future
+   Xaman change to any of these can brick v2 files. The lock-time
+   rehearsal (§5.1.6) catches (a)+(b) per-file at lock; (c) is exercised
+   by the rehearsal's paste step as well.
+2. **Key rotation.** Setting a regular key, disabling the master, or moving
+   the account to a different signing key after lock changes the hash →
+   the file will not open until the original key signs again.
+   `signingPubKey` in the package exists to warn about exactly this.
+3. **Repeat-delivery jam.** Irrelevant to the hash flow (unlock never
+   needs the blob), but recorded: identical-repeat payloads were not
+   delivered 0/3 in the live test; first-sign payloads delivered 2/2.
+4. **Hash handling.** A pasted hash in a chat log is key material sitting
+   in a transcript (§4). Agent flows should prefer the prompt/env channel
+   over chat where the platform allows; where chat is the channel, the
+   user should know the paste opens that one file — nothing else, ever.
+
+## 10. Production build list — ALL DONE 2026-12-23
+
+- [x] `src/lib-v2.mjs` — challenge build, blob verification, txid, KDF,
+      lock/unlock. Key-type-agnostic address derivation.
+- [x] `src/xaman-client.mjs` — payload create/poll; direct + proxy
+      transports; credentials from env only.
+- [x] CLI — `lock-xaman`, `unlock-xaman`, `info` v2 fields; hash via env /
+      prompt only. MAINNET gated behind `HASHLOCK_ALLOW_MAINNET=1`.
+- [x] `xaman-proxy/worker.mjs` + deploy README — productionized from the
+      tested throwaway (same code shape that passed live).
+- [x] `test/siglock-v2.test.mjs` — fixtures are tonight's **real** Xaman
+      blobs (testnet): verification, txid recompute, mutation detection,
+      round-trip, wrong-hash rejection, both key types' address derivation.
+      Suite total 25/25 (v1 13 + v2 12).
+- [x] README v2 section, incl. §9 risks in short form.
+- [x] **Live testnet end-to-end via the production code path, 2026-12-23
+      ~23:53–23:57 PT:** `lock-xaman` (payload 9341b319 — blob verified by
+      the CLI: zero mutations, valid signature) → rehearsal (payload
+      63ab7341 — pasted hash matched the lock hash, CLI-confirmed) →
+      `unlock-xaman` (payload 0cd687a0 — blob window elapsed as expected
+      for a repeat, pasted hash `EEBFA6…` decrypted the file; output
+      sha256 `563d5cec…` = lock-time plaintext sha256, byte-identical).
+      The unlock hash was produced identically across 3 signings of the
+      production challenge, on top of the night's earlier 8/8.
+
+## 11. Decisions recorded / open
+
+- Recorded: hash-keyed (not signature-keyed); per-user credentials;
+  user-hosted proxy; secp256k1 in scope; Tangem out.
+- Ruled by Mike 2026-12-24: **rehearsal is opt-in, never default**
+  (streamlined wins); **the product clears spent requests from Xaman
+  Events itself** (payload DELETE after the hash is in hand); **simplicity
+  is the top product requirement**; name to be self-explanatory with
+  Latin roots (his pick from candidates).
+- Open for Mike: the product name; first mainnet lock (a separate go —
+  the testnet production-path test is green); publishing/sharing route.

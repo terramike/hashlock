@@ -1,0 +1,22 @@
+{
+  "bin": {
+    "hashlock": "./src/cli.mjs"
+  },
+  "dependencies": {
+    "@noble/curves": "1.9.7",
+    "@noble/hashes": "1.8.0",
+    "xrpl": "^4.7.0",
+    "ripple-binary-codec": "2.11.1"
+  },
+  "description": "HashLock \u2014 lock any file to an XRPL rAddress. v1: seed-held Ed25519 wallets. v2: Xaman-held accounts, keyed by the hash of your signature.",
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "hashlock",
+  "private": true,
+  "scripts": {
+    "test": "node --test test/siglock.test.mjs test/siglock-v2.test.mjs"
+  },
+  "type": "module",
+  "version": "0.2.0"
+}

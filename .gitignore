@@ -1,0 +1,5 @@
+node_modules/
+xaman-test/
+*.test-token
+.test-token
+.DS_Store
