@@ -10,11 +10,11 @@
 // hash is a bricked file. Live evidence 2026-12-23: 8/8 identical hashes.
 
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, createHash } from 'node:crypto';
-import { ed25519 } from '@noble/curves/ed25519.js';
-import { secp256k1 } from '@noble/curves/secp256k1.js';
-import { sha256, sha512 } from '@noble/hashes/sha2.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { ripemd160 } from '@noble/hashes/legacy.js';
 import { decode, encode, encodeForSigning } from 'ripple-binary-codec';
+import { verify as keypairsVerify } from 'ripple-keypairs';
+import { validatePackage } from './validate-package.mjs';
 
 export const FORMAT = 'hashlock';
 export const VERSION = 2;
@@ -85,20 +85,30 @@ export function txidFromBlob(blobHex) {
   return hexU(createHash('sha512').update(Buffer.concat([TX_HASH_PREFIX, blob])).digest().subarray(0, 32));
 }
 
-/** Verify an XRPL signature (either key type) over a decoded signed tx. */
+/**
+ * Verify an XRPL signature (either key type) over a decoded signed tx.
+ *
+ * HL-03 fix (SOL audit 2026-12-24): the two algorithms sign DIFFERENT
+ * inputs — secp256k1 signs SHA-512Half(signing data), Ed25519 signs the
+ * raw signing data. The previous implementation fed the hash to both,
+ * which made every genuine Ed25519 blob fail verification. Delegating to
+ * ripple-keypairs' verify() — the standard XRPL implementation — keeps
+ * the algorithm-specific input handling in exactly one audited place.
+ */
 export function verifyTxSignature(decodedTx) {
-  const signingData = Buffer.from(encodeForSigning(decodedTx), 'hex');
-  const hash = sha512(signingData).subarray(0, 32);
-  const pub = Buffer.from(decodedTx.SigningPubKey, 'hex');
-  const sigHex = String(decodedTx.TxnSignature).toLowerCase();
-  if (pub[0] === 0xed) {
-    return ed25519.verify(Buffer.from(sigHex, 'hex'), hash, pub.subarray(1));
-  }
-  const sig = secp256k1.Signature.fromDER(sigHex);
-  return secp256k1.verify(sig, hash, pub);
+  try {
+    return keypairsVerify(encodeForSigning(decodedTx), String(decodedTx.TxnSignature), String(decodedTx.SigningPubKey));
+  } catch { return false; }
 }
 
 const PINNED_FIELDS = ['TransactionType', 'Account', 'Sequence', 'Fee', 'LastLedgerSequence', 'Memos'];
+// The ONLY fields a returned signed challenge may carry: the pinned set we
+// sent, plus the two fields the signer itself adds. Anything else —
+// TicketSequence, Flags, Signers, NetworkID, extra AccountSet fields — is
+// a rejection, by name (HL-02: a subset comparison cannot see additions,
+// and a Sequence-0 ticket transaction is submittable, so additions are a
+// safety issue, not a style issue).
+const PERMITTED_TX_FIELDS = new Set([...PINNED_FIELDS, 'SigningPubKey', 'TxnSignature']);
 /** Field-by-field diff of the pinned subset: [] means Xaman changed nothing. */
 export function mutations(sentTx, decodedTx) {
   const out = [];
@@ -111,24 +121,55 @@ export function mutations(sentTx, decodedTx) {
 }
 
 /**
- * Full lock-time verification of a delivered signed blob (spec §5.1 step 4).
- * Returns { txid, signingPubKey, keyType } or throws with the reason.
- * `reportedTxid` (from the platform) is cross-checked when provided.
+ * Exact-schema check of a returned signed challenge (HL-02). Throws naming
+ * the offending field when:
+ *   - the blob carries ANY top-level field outside the permitted set
+ *   - any pinned field differs from what was sent (incl. the whole Memos
+ *     array, so extra/altered Memo fields are caught too)
+ *   - the blob is not the canonical encoding of its own decoded form
  */
-export function verifySignedBlob(sentTx, blobHex, { reportedTxid = null } = {}) {
-  const decodedTx = decode(String(blobHex).trim());
+export function assertExactChallenge(sentTx, decodedTx, blobHex) {
+  for (const f of Object.keys(decodedTx)) {
+    if (!PERMITTED_TX_FIELDS.has(f)) {
+      throw new Error(`signed challenge carries an unexpected field: ${f}`);
+    }
+  }
+  if (typeof decodedTx.SigningPubKey !== 'string' || typeof decodedTx.TxnSignature !== 'string') {
+    throw new Error('signed challenge is missing SigningPubKey or TxnSignature');
+  }
   const muts = mutations(sentTx, decodedTx);
   if (muts.length) {
     throw new Error(`Xaman mutated the challenge: ${muts.map((m) => m.field).join(', ')}`);
   }
+  const reencoded = encode(decodedTx);
+  if (reencoded.toUpperCase() !== String(blobHex).trim().toUpperCase()) {
+    throw new Error('signed blob is not the canonical encoding of the challenge');
+  }
+}
+
+/**
+ * Full lock-time verification of a delivered signed blob (spec §5.1 step 4).
+ * Returns { txid, signingPubKey, keyType } or throws with the reason.
+ * `reportedTxid` is REQUIRED whenever the transport supplies one: callers
+ * must pass the platform-reported hash explicitly (or null only when the
+ * transport genuinely provides none) — silently skipping the cross-check
+ * is no longer possible. The mismatch error never prints either hash
+ * (HL-07: the txid is a bearer secret).
+ */
+export function verifySignedBlob(sentTx, blobHex, { reportedTxid } = {}) {
+  if (reportedTxid === undefined) {
+    throw new Error('reportedTxid must be supplied (pass null only when the transport provides no hash)');
+  }
+  const decodedTx = decode(String(blobHex).trim());
+  assertExactChallenge(sentTx, decodedTx, blobHex);
   const derived = rAddressFromXrplPubKey(decodedTx.SigningPubKey);
   if (derived !== sentTx.Account) {
     throw new Error(`signing key derives to ${derived}, not ${sentTx.Account}`);
   }
   if (!verifyTxSignature(decodedTx)) throw new Error('signature does not verify');
   const txid = txidFromBlob(blobHex);
-  if (reportedTxid && txid !== String(reportedTxid).toUpperCase()) {
-    throw new Error(`txid mismatch: recomputed ${txid}, platform reported ${reportedTxid}`);
+  if (reportedTxid !== null && txid !== String(reportedTxid).toUpperCase()) {
+    throw new Error('transaction hash mismatch: the delivered blob does not match the hash reported by the platform');
   }
   return { txid, signingPubKey: decodedTx.SigningPubKey, keyType: keyTypeOf(decodedTx.SigningPubKey), decodedTx };
 }
@@ -146,24 +187,28 @@ export function keyFromTxid(txidHex, saltBytes) {
 }
 
 /** Encrypt once the lock-time blob is verified. txid is used and dropped. */
-export function lockXaman(plaintext, { address, network, saltBytes, txidHex, signingPubKey, filename = null }) {
+export function lockXaman(plaintext, { address, network, saltBytes, txidHex, signingPubKey, filename = null, recovery = undefined }) {
   const fileKey = keyFromTxid(txidHex, saltBytes);
   const fileNonce = randomBytes(12);
   const fc = createCipheriv('aes-256-gcm', fileKey, fileNonce);
   fc.setAAD(aadFor(address));
   const fileCt = Buffer.concat([fc.update(plaintext), fc.final(), fc.getAuthTag()]);
-  return {
+  const pkg = {
     format: FORMAT, version: VERSION, mode: MODE,
     to: address, network, signingPubKey,
     filename, size: plaintext.length,
     created: new Date().toISOString(),
     salt: b64(saltBytes), fileNonce: b64(fileNonce), fileCt: b64(fileCt),
   };
+  // HL-08: an unrehearsed package must say so on its face. `recovery` is
+  // "verified" only when a rehearsal re-signing reproduced the lock hash.
+  if (recovery !== undefined) pkg.recovery = recovery;
+  return pkg;
 }
 
 /** Decrypt with a user-supplied txid (from Xaman's screen or a delivered blob). */
 export function unlockXaman(pkg, txidHex) {
-  if (!pkg || pkg.format !== FORMAT) throw new Error('not a HashLock package');
+  validatePackage(pkg); // HL-06: strict validation before any crypto
   if (pkg.version !== VERSION || pkg.mode !== MODE) {
     throw new Error(`not a v2 xaman-hash package (version ${pkg.version}, mode ${pkg.mode})`);
   }

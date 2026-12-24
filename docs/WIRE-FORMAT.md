@@ -1,0 +1,76 @@
+# HashLock wire format — FROZEN (HL-09)
+
+Normative as implemented in `src/lib.mjs` (v1) and `src/lib-v2.mjs` (v2)
+at the SOL re-review candidate commit. If code and this document ever
+disagree, the code that the fixtures prove governs, and the disagreement
+is a bug in this document. **No constant in this document may be renamed
+or altered for branding or any other reason** — every value below feeds
+signed bytes or key derivation; changing one bricks every existing
+package. (Precedent: the challenge `MemoType` is the literal string
+`SigLock`, the product's working name on the night the format was proven
+live. It stays.)
+
+## Common
+
+- Package: a single JSON object. `format: "hashlock"`. Field sets are
+  closed — unknown fields are rejected (`src/validate-package.mjs`).
+- Binary fields are base64 (canonical, padded). Hex fields are uppercase.
+- All AES is AES-256-GCM; the 16-byte GCM tag is appended to the
+  ciphertext in a single `fileCt` / `wrappedKey` field.
+- All HKDF is HKDF-SHA256 with a 32-byte output.
+
+## v1 (`version: 1`, `src/lib.mjs`)
+
+- Modes: `ecdh`, `self-sig`.
+- AAD: the FILE cipher carries `hashlock:v1:<mode>:<rAddress>` (UTF-8)
+  in both modes. The v1 `ecdh` WRAP cipher has **no AAD** (frozen as
+  implemented; noted for the next format version, not changed here).
+- `ecdh`: Ed25519→Curve25519 conversion of the recipient key; ephemeral
+  X25519 keypair per lock; wrap key = HKDF(ikm = X25519 shared secret,
+  salt = package salt, info = `hashlock-v1-wrap`); the random 32-byte
+  file key is wrapped with AES-256-GCM under the wrap key
+  (`wrappedKey` = 48 bytes: 32 wrapped + 16 tag; `wrapNonce` 12 bytes).
+- `self-sig`: challenge = UTF-8 bytes of `HASHLOCK-SELF-V1:` followed by
+  the raw 16-byte salt; file key = HKDF(ikm = the Ed25519 signature over
+  the challenge, salt = package salt, info = `hashlock-v1-self`).
+- Package fields: `format, version, mode, to, filename, size, created,
+  salt (16), fileNonce (12), fileCt (>= 16)`, plus for `ecdh`:
+  `ephPub (32), wrapNonce (12), wrappedKey (48)`.
+- Seeds: Ed25519 family seeds only (`sEd…`); the seed TYPE is decoded
+  and validated before derivation (HL-04). secp256k1 family seeds are
+  rejected, never converted.
+
+## v2 (`version: 2`, `mode: "xaman-hash"`, `src/lib-v2.mjs`)
+
+- Challenge transaction (exact field schema — no other top-level fields
+  are permitted in the signed blob; HL-02):
+  `TransactionType: "AccountSet"`, `Account`, `Sequence: 0`,
+  `Fee: "12"`, `LastLedgerSequence: 100000000`, and exactly one Memo:
+  `MemoType = hex("SigLock")` (frozen, see above),
+  `MemoData = hex("HASHLOCK-SELF-V2:" + hex(salt))` with salt 16 bytes
+  (32 lowercase hex chars).
+- Verification of a returned blob requires: exact schema (any extra
+  field rejects), canonical re-encoding byte-equality, SigningPubKey
+  derives to `Account`, signature verifies (Ed25519 over the raw
+  canonical signing data; secp256k1 over its SHA-512Half — HL-03), and
+  the recomputed txid equals the platform-reported txid when one is
+  supplied.
+- txid = SHA-512Half(`"TXN\0"` ‖ signed blob bytes).
+- File key = HKDF(ikm = txid bytes, salt = package salt,
+  info = `hashlock-v2-xaman`).
+- AAD: `hashlock:v2:xaman-hash:<rAddress>`.
+- Package fields: `format, version, mode, to, network`
+  (`"TESTNET"` | `"MAINNET"`, exact case), `signingPubKey` (66-char
+  uppercase hex), `filename, size, created, salt (16),
+  fileNonce (12), fileCt (>= 16)`, optional `recovery: "unverified"`
+  (present iff the lock was not rehearsed; HL-08).
+- The txid is never a package field. It enters the tool only via
+  `HASHLOCK_UNLOCK_HASH` or the no-echo local prompt (HL-07).
+
+## Test vectors
+
+`docs/test-vectors.json` — for each fixture (two live Xaman blobs, one
+generated Ed25519, one generated secp256k1): the salt, the txid, and a
+SHA-256 fingerprint of the HKDF-derived file key, sufficient for an
+independent implementation to reproduce the txid and key-derivation
+steps byte-for-byte.

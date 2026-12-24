@@ -1,0 +1,53 @@
+# SOL — HashLock source security review
+2026-12-24 | terramike/hashlock @ aec69aec34b8323d468d4ef4eb1be3aee9655f0b
+Governing scope: docs/AUDIT-BRIEF.md
+Verdict: REVISE. Testnet research only. Mainnet HOLD.
+
+## Scope and evidence status
+Standard full-audit workflow started, but run is INCOMPLETE. Source review covers the pinned tree's 20 blobs, including v1/v2 crypto, CLI, parsing, transport/Worker, tests, docs, and manifest/lock. All source blob SHA-1s matched the pinned Git tree. The four reconnaissance passes, three hunter passes and two coverage critics completed. Two leads received independent candidate and final-record review. Eight leads remain unvalidated; see run-metadata.json, candidate-bank.json and coverage-ledger.json. The OS-enforced isolation startup failed (NETLINK_ROUTE permission denied); pinned Node dependencies were absent. No target code was executed, dependencies installed, live provider probed, transaction signed or submitted, production credential accessed, or mainnet payload created. The reported 25/25 and historical live test are author evidence only, not independently reproduced. No prior run was used. Mainnet operations, Tangem, and the local-only harness are excluded. Deployment retention, upstream policy, runtime behavior, resource limits and dependency qualification are unresolved. Both format validators passed; that does not establish runtime security.
+
+## Posture
+Retain v1 and v2 research. The v1 primitives are conventional subject to input, key derivation, file and runtime validation. V2 uses a bearer secret known to the provider and relay. It cannot establish wallet-exclusive confidentiality or fresh wallet control. Explicitly accept that trust boundary or change the protocol. The subset check and pre-sign trust model do not establish unconditional transaction harmlessness. Do not approve production use or mainnet on current evidence.
+
+## Confirmed findings
+None (runtime execution was not available). This is not a clean bill of health.
+
+## Independently reviewed leads requiring validation
+| Fingerprint | Source | Boundary and gap |
+|---|---|---|
+| hashlock.v2.relay-bearer-disclosure | worker.mjs:45–47; lib-v2.mjs:83–85,143–175 | Relay can observe the sole secret input. Actual unauthorized retention and access to a package not observed. Dummy replay decryption and owner-observed retention review required. |
+| hashlock:v2:verifySignedBlob-extra-signed-fields | lib-v2.mjs:60–133; cli.mjs:116 | Six pin comparison does not enforce all signed fields. Valid signature still required. Dummy re-signed variants and isolated eligibility fixtures needed; no actual submission proven. |
+No severity assigned. Full lead records are in findings.json and NEEDS-VALIDATION.md.
+
+## Design closure requirements and source observations (not formal confirmed findings)
+HL-01: Accept that Xaman and the relay participate in confidentiality, or add independent locally held key material. Package plus blob or txid suffices to decrypt. No HKDF adjustment removes this trust. Provider access to signed material, application-credential read/delete scope, initial payload cleanup, and retention need explicit documentation.
+HL-02: Pin the exact signed field set and canonical encoding; reject TicketSequence, unexpected flags, account fields, Signers, other semantics. Entire Memos array already checked. Sequence 0 is not sufficient alone; ticket transactions can use Sequence 0. Fixed far-future LastLedgerSequence not an expiry poison. Apply pre-sign authorization independent of returned blob; validate funded positive-sequence account, network, and master-only policy. Investigate non-submittable SignIn or deliberately expired immutable challenge via separately authorized compatibility research. Require canonical reported hash or narrow four-check claim.
+HL-03: lib-v2.mjs:89–99 verifies both algorithms against SHA-512Half; pinned ripple-keypairs uses raw canonical signing data for Ed25519. Correct with standard library and independent raw/signature fixtures.
+HL-04: lib.mjs:89–100 uses Wallet.fromSeed before checking derived Ed prefix. xrpl 4.7.0 defaults to Ed25519 with algorithm override; decode actual seed type, explicitly derive Ed, reject secp family seed. Current recipient master-key address derivation does not establish current ledger authority or sender identity.
+HL-05: worker.mjs:27–54 forwards arbitrary fields/options and accepts shape-only UUID reads/deletes. Require server-side template, testnet restriction, sign-only, operation expiry, authenticated session-to-payload association, dedicated app; client xaman-client.mjs:17–52 must require approved HTTPS origin, no redirects, canonical UUID and trusted signing destination, fixed sanitized errors. Later signature verification cannot prevent an earlier unsafe signing interaction. Abortable absolute deadline, bounded body/response, no-store, lifecycle cleanup and quotas.
+HL-06: cli.mjs:139–147 constructs network signing request before full schema validation. Exact version, format, mode, canonical address, explicit network enum, type and size validation, canonical encodings, no duplicate/unknown fields. Enforce salt=16 bytes, nonce=12 bytes, ephPub=32, wrappedKey=48, ciphertext >=16, GCM authTagLength=16. Strictly reject malformed hex and decoded lengths. No evidence of code execution or traversal; output path user-selected. Authenticate any trusted metadata. Format/version/mode/address already bound; bind network in new format and challenge. No silent changes to old wire formats.
+HL-07: cli.mjs:41–45 ordinary readline echo; env is not guaranteed private. Remove chat hop; local no-echo prompt or protected descriptor. Do not print recomputed or reported bearer IDs on mismatch (lib-v2.mjs:130–131); do not print raw upstream errors (xaman-client.mjs:41,51). Remove plaintext hash from default logs. Clear every payload best effort with no claim of erasure/revocation. No real secret leak observed.
+HL-08: cli.mjs:62–64 check then write; :96,:163 decrypted output permissions default subject to umask; locks :87,:121 overwrite. Use atomic exclusive create, private 0600, no symlink following, refuse input/output alias; explicit safe force handling. Stage new packages until selected rehearsal completes; preserve source and previous output. Rehearsal remains opt-in by owner's ruling, but unrehearsed must be labelled recovery unqualified; no test guarantees future determinism.
+HL-09: docs/v2-spec.md example MemoType HashLock vs frozen SigLock; KDF and AAD / format names differ from code. Version immutable bytes and test vectors. package-lock root name/version metadata drift; clean reproducible offline pinned dependency test. No CVE asserted.
+
+## Seven questions
+Q1: Conditional soundness of HKDF of unpredictable secret txid. Hash is not inherently secret; no preimage or length-extension break identified. Effective key security limited by source entropy and access. A package + txid is enough; no proof of fresh control. If submitted, public tx leaks input.
+Q2: No universal harmlessness claim. Modern funded account sequence normally starts at creation ledger index, not zero. No ticket and positive validated seq support stale Sequence rejection; not enough for arbitrary account types/modified fields. Unfunded accounts cannot transact in ordinary protocol. Refuse unknown or zero-sequence, unsupported signing authority, wrong net and malformed templates. Consider protocol non-submittable form or expired fixed LLS only after compatibility proof.
+Q3: Incomplete. NetworkID, TicketSequence, Flags and more unchecked. SigningPubKey is expected signer field with derived address and signature checks; full canonical field set needed. Second/changed Memo is compared and caught. Reported txid optional.
+Q4: Format/version/mode/address already bound. Bind network and trusted metadata in a new immutable version; include network in challenge domain too to separate same-address contexts. Do not silently retrofit.
+Q5: Chat/prompt, clipboard, logs, screenshots, env, process handling, provider/relay capture, and post-sign public exposure are trust boundaries. Use local no-echo prompt or protected descriptor rather than chat. DELETE is not revocation.
+Q6: No source-level break of v1 construction identified; random salt and separated HKDF labels, random ECDH ephemeral key/file key/nonces, authenticated file encryption. Check strict Ed point validation, all-zero X25519 reject, strict tags, recipient address; seed-type fix and regression. Sender knows plaintext/key; no sender authentication. Reuse of salt as public input across domain-separated KDFs not itself a problem.
+Q7: Parser accepts coercions, malformed or unexpected metadata before signing request. No direct code injection demonstrated. Enforce full shape and length before network and file effects, sanitize info/errors, bound size, reject untrusted network; never treat AAD as available before decryption authenticates it.
+
+## Re-review acceptance battery
+1. Threat-model decision in spec, receipts and labels; dummy demonstration of relay-derived key and owner retention boundary.
+2. Both key types using independent standard fixtures; wrong signature, signer, reported hash, canonical encoding; refuse wrong seed family.
+3. Exact challenge negative cases including synthetically signed added fields; all stop before network/sign interaction where observable; no live submission.
+4. Full pre-sign package validation; malformed/fuzzed JSON, duplicate fields, undefined/unknown/lowercase net, binary field lengths, GCM tag truncation, mismatched metadata.
+5. Mock Worker/client tests for rejected bodies, unauthorized UUID read/delete, wrong destinations, redirects, non-TLS, timeouts, quota and response bound; no live provider calls.
+6. File races, symlink/alias, no-clobber, explicit force, private permissions, rehearsal failures, correct deletion without prior output loss.
+7. Secret-handling tests for stdout/stderr, TTY echo, sanitized upstream errors, no default plaintext digest; no actual secret in fixtures/logs.
+8. Fresh offline dependency reproducibility and regression battery. Independent testnet compatibility evidence for permitted signer types and repeat signing; no mainnet operation without separately approved gate.
+
+## Coverage
+10 units: 7 candidate, 2 blocked, 1 covered. Both coverage critics returned clean stop; that refers to unit enumeration, not runtime or candidate completion. No formal confirmed vulnerability count or severity ranking is claimed. Eight unvalidated fingerprints remain linked in the coverage ledger and must receive independent validation and final-record review. No repo edits.

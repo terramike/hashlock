@@ -30,6 +30,8 @@ import { ed25519, x25519, edwardsToMontgomeryPub, edwardsToMontgomeryPriv } from
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ripemd160 } from '@noble/hashes/legacy.js';
 import xrpl from 'xrpl';
+import { decodeSeed } from 'ripple-keypairs';
+import { validatePackage } from './validate-package.mjs';
 
 export const FORMAT = 'hashlock';
 export const VERSION = 1;
@@ -87,8 +89,21 @@ export function assertPubKeyMatchesAddress(pubRaw, rAddress) {
  * The caller owns the secret — never log it, never put it in a package.
  */
 export function walletFromSeed(seedString) {
+  const seed = String(seedString).trim();
+  // HL-04 fix (SOL audit 2026-12-24): validate the SEED's own family type
+  // before any derivation. Wallet.fromSeed defaults to Ed25519 derivation,
+  // so checking the derived key's prefix (the old code) silently accepted a
+  // secp256k1 family seed and derived a DIFFERENT Ed25519 identity from it.
+  // decodeSeed reports the type encoded in the seed itself; only an
+  // Ed25519-type seed may proceed, and derivation is then pinned to it.
+  let decoded;
+  try { decoded = decodeSeed(seed); }
+  catch { throw new Error('invalid seed (expected an sEd... Ed25519 family seed)'); }
+  if (decoded.type !== 'ed25519') {
+    throw new Error('secp256k1 family seed — HashLock v1 is Ed25519-only (this seed would derive a different identity under Ed25519)');
+  }
   let w;
-  try { w = xrpl.Wallet.fromSeed(String(seedString).trim()); }
+  try { w = xrpl.Wallet.fromSeed(seed, { algorithm: 'ed25519' }); }
   catch { throw new Error('invalid seed (expected an sEd... Ed25519 family seed)'); }
   if (!w.publicKey.startsWith('ED')) {
     throw new Error('secp256k1 seed — HashLock v1 is Ed25519-only');
@@ -165,7 +180,7 @@ export function lockSelf(plaintext, wallet, { filename = null } = {}) {
 
 // ---------- unlock (either mode, with the seed behind the address) ----------
 export function unlock(pkg, wallet) {
-  if (!pkg || pkg.format !== FORMAT) throw new Error('not a HashLock package');
+  validatePackage(pkg); // HL-06: strict validation before any crypto
   if (pkg.version !== VERSION) throw new Error(`unsupported HashLock version: ${pkg.version}`);
   if (pkg.to !== wallet.address) {
     throw new Error(`package is locked to ${pkg.to}, but this seed is ${wallet.address}`);

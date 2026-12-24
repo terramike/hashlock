@@ -1,5 +1,21 @@
 # HashLock — audit brief for SOL
 
+> **Post-audit addendum (2026-12-24).** SOL's verdict was REVISE; the
+> report is filed at `docs/audits/2026-12-24-sol/REPORT.md`. Finding
+> **HL-01 rejected this brief's relay claim**: the design decision below
+> stating that lock-time blob verification makes "the worst a relay can
+> do is withhold service" is **false for confidentiality** — verification
+> establishes integrity of the signed bytes, not their secrecy, and the
+> relay (like Xaman itself) can obtain the signed blob and its hash,
+> which are the key material. That bullet is marked superseded in place;
+> the original wording is left standing as the record of what was
+> claimed and audited. **Mike ruled HL-01 the same day: BOTH, STAGED** —
+> v2 ships as an honestly labeled **wallet-assisted bearer-secret lock**
+> (trust boundary: Xaman, the configured relay, and the user's device —
+> see README "Security model" and spec §4), and wallet-exclusive
+> confidentiality becomes a separate future mode (spec §11 roadmap; not
+> designed yet). "Only your key opens it" is a v1-only claim.
+
 **Product:** HashLock — lock any file to an XRPL rAddress.
 v1: seed-held Ed25519 wallets (ECDH wrap + signature-derived self-lock).
 v2: Xaman-held accounts, any key type, keyed by the **hash of a signed,
@@ -55,6 +71,11 @@ attacked. Everything cited is in this repo unless marked local-only.
   derivation check, signature verification, txid recompute). This is
   what makes an untrusted payload relay safe for integrity: the worst a
   relay can do is withhold service. Spec §5.1, §7.
+  **[SUPERSEDED 2026-12-24 — the last sentence is wrong for
+  confidentiality and was rejected as HL-01: verification proves the
+  bytes are what the wallet signed; it does not keep them secret from
+  the relay that carried them. See the addendum at the top of this
+  brief.]**
 - **Rehearsal is opt-in** (`--rehearsal`), never default — Mike's ruling:
   streamlined wins.
 - **Per-user Xaman credentials**; direct API or a user-hosted proxy

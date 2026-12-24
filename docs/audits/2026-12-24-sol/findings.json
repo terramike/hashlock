@@ -1,0 +1,147 @@
+[
+  {
+    "verdict": "needs_validation",
+    "fingerprint": "hashlock.v2.relay-bearer-disclosure",
+    "title": "Relay observes sufficient input to derive the v2 file key",
+    "description": "The normal proxy-mediated lock flow passes the signed blob through the Worker before the client computes the transaction hash. A relay that retains that blob and later obtains the encrypted package has the inputs required for decryption without another wallet signature. Neither unauthorized access to a real package nor actual retention of signed blobs is established.",
+    "claimed_root_cause": "Normal lock sends signed blob through Xaman and optional proxy; possession of captured blob and package permits decryption without a new wallet signature. No actual retention claimed.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "xaman-proxy/worker.mjs",
+        "line": 46,
+        "scope": "GET result",
+        "description": "Reads signed payload response using app credentials."
+      },
+      {
+        "kind": "propagation",
+        "file": "xaman-proxy/worker.mjs",
+        "line": 47,
+        "scope": "GET result",
+        "description": "Forwards complete response JSON."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/lib-v2.mjs",
+        "line": 83,
+        "scope": "txidFromBlob",
+        "description": "Derives txid from signed blob."
+      },
+      {
+        "kind": "sink",
+        "file": "src/lib-v2.mjs",
+        "line": 170,
+        "scope": "unlockXaman",
+        "description": "Derives file key from txid and public package salt."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "xaman-proxy/worker.mjs",
+        "line": 46,
+        "description": "Reads signed payload response using app credentials."
+      },
+      {
+        "file": "xaman-proxy/worker.mjs",
+        "line": 47,
+        "description": "Forwards complete response JSON."
+      },
+      {
+        "file": "src/lib-v2.mjs",
+        "line": 83,
+        "description": "Derives txid from signed blob."
+      },
+      {
+        "file": "src/lib-v2.mjs",
+        "line": 170,
+        "description": "Derives file key from txid and public package salt."
+      }
+    ],
+    "blockers": [
+      "Required OS isolation failed to start (NETLINK_ROUTE permission denied); target dependencies unavailable.",
+      "Actual provider/relay retention or access to real packages is not established."
+    ],
+    "validation_plan": {
+      "local": "Use fresh synthetic blob and dummy plaintext. Mock relay capture; derive txid and check dummy package decryption without wallet interaction.",
+      "deployment": "Owner reviews provider, Worker and observability access/retention without live audit requests."
+    }
+  },
+  {
+    "fingerprint": "hashlock:v2:verifySignedBlob-extra-signed-fields",
+    "title": "Signed payload verification does not enforce the exact authorized transaction template",
+    "description": "The source compares six selected fields, not the complete signed transaction. Additional fields can escape that comparison. The signer-address and signature checks require the correct key and valid signed bytes but do not establish that the signer authorized only the intended template. The complete Memos array is checked. No unauthorized signature, submission, or ledger acceptance was demonstrated.",
+    "claimed_root_cause": "mutations compares only six named keys and never rejects additional decoded signed fields, so signature verification validates the received transaction instead of the exact authorized template.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "src/cli.mjs",
+        "line": 116,
+        "scope": "lock-xaman",
+        "description": "Relay response supplies response.hex and reported txid to verification."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/lib-v2.mjs",
+        "line": 119,
+        "scope": "verifySignedBlob",
+        "description": "Decodes supplied blob and compares mutations."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/lib-v2.mjs",
+        "line": 101,
+        "scope": "mutations",
+        "description": "Only six pinned fields are checked; unexpected fields remain unchecked."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/lib-v2.mjs",
+        "line": 124,
+        "scope": "verifySignedBlob",
+        "description": "Derived account check and signature check prove signer and received signing bytes, not absence of extra fields."
+      },
+      {
+        "kind": "sink",
+        "file": "src/lib-v2.mjs",
+        "line": 133,
+        "scope": "verifySignedBlob",
+        "description": "Returns verified result and txid for the signed blob even if an unchecked, correctly signed field is present."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "src/lib-v2.mjs",
+        "line": 60,
+        "description": "Challenge builder has fixed Sequence 0, Fee, LLS, one Memo; TicketSequence not present."
+      },
+      {
+        "file": "src/lib-v2.mjs",
+        "line": 101,
+        "description": "Allowlist for comparison omits TicketSequence, Flags, NetworkID, AccountSet-specific fields and other decoded fields."
+      },
+      {
+        "file": "src/lib-v2.mjs",
+        "line": 128,
+        "description": "Valid signature alone does not validate template equality."
+      },
+      {
+        "file": "src/cli.mjs",
+        "line": 116,
+        "description": "Lock consumes verifier result to derive package key."
+      },
+      {
+        "file": "test/siglock-v2.test.mjs",
+        "line": 51,
+        "description": "Only Fee mutation tested; this is not a validly re-signed extra-field negative."
+      }
+    ],
+    "blockers": [
+      "Target execution not permitted: bwrap network isolation failed with NETLINK_ROUTE permission error, and pinned Node dependencies absent.",
+      "Actual provider acceptance, signature-display and ledger eligibility for additional fields depend on external Xaman and ledger behavior; do not infer them from source."
+    ],
+    "validation_plan": {
+      "local": "Use a synthetic local secp256k1 wallet; serialize the normal dummy challenge, and independently sign the same challenge with one extra field in the decoded transaction; call verifySignedBlob with the original challenge and signed variant. Require rejection for any nonpermitted extra field (including a test-only TicketSequence), unknown Flags and noncanonical blob encoding. Do not submit either blob. Exercise protocol preflight only in a local ledger fixture if submission-safety claims require it."
+    },
+    "verdict": "needs_validation"
+  }
+]

@@ -52,7 +52,7 @@ test('mutation detection: a re-encoded blob with Fee changed is caught by name',
   const d = decode(blob1);
   d.Fee = '13';
   const tampered = encode(d);
-  assert.throws(() => verifySignedBlob(sent1, tampered), /mutated the challenge: Fee/);
+  assert.throws(() => verifySignedBlob(sent1, tampered, { reportedTxid: null }), /mutated the challenge: Fee/);
 });
 
 test('signature verification rejects a blob whose signature was replaced', () => {
@@ -77,14 +77,14 @@ test('lock/unlock round-trip keyed by the real sign1 txid', () => {
 
 test('wrong challenge hash cannot open the file', () => {
   const pkg = lockXaman(Buffer.from('secret'), {
-    address: ADDR, network: 'TESTNET', saltBytes: SALT_AA, txidHex: TXID_1, signingPubKey: '02AA',
+    address: ADDR, network: 'TESTNET', saltBytes: SALT_AA, txidHex: TXID_1, signingPubKey: '029A3D3125B3495A94706A560E610284B7E3C6D4303D3560A75063D77F9F7301F0',
   });
   assert.throws(() => unlockXaman(pkg, TXID_V));
 });
 
 test('the package never contains the txid (bearer secret, spec §4)', () => {
   const pkg = lockXaman(Buffer.from('secret'), {
-    address: ADDR, network: 'TESTNET', saltBytes: SALT_AA, txidHex: TXID_1, signingPubKey: '02AA',
+    address: ADDR, network: 'TESTNET', saltBytes: SALT_AA, txidHex: TXID_1, signingPubKey: '029A3D3125B3495A94706A560E610284B7E3C6D4303D3560A75063D77F9F7301F0',
   });
   assert.ok(!JSON.stringify(pkg).includes(TXID_1));
   assert.ok(!JSON.stringify(pkg).toLowerCase().includes(TXID_1.toLowerCase()));
@@ -92,7 +92,7 @@ test('the package never contains the txid (bearer secret, spec §4)', () => {
 
 test('package rebuilds its own unlock challenge byte-identically', () => {
   const pkg = lockXaman(Buffer.from('x'), {
-    address: ADDR, network: 'TESTNET', saltBytes: SALT_AA, txidHex: TXID_1, signingPubKey: '02AA',
+    address: ADDR, network: 'TESTNET', saltBytes: SALT_AA, txidHex: TXID_1, signingPubKey: '029A3D3125B3495A94706A560E610284B7E3C6D4303D3560A75063D77F9F7301F0',
   });
   assert.deepEqual(challengeForPackage(pkg), buildChallengeTx(ADDR, SALT_AA, DOMAIN_V2));
 });

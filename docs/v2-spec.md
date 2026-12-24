@@ -81,6 +81,30 @@ The txid **is** the key source. Therefore:
 - Anyone holding a package **and** its txid can open the file. The package
   alone reveals nothing (see §6 for what it does contain).
 
+**Security model (ruled by Mike, 2026-12-24, adopting SOL audit HL-01):
+v2 is a wallet-assisted bearer-secret lock — NOT wallet-exclusive
+encryption.** The wallet's signature creates the lock, but the resulting
+txid is a bearer secret that the wallet does not exclusively hold. The
+following are **inside the v2 confidentiality boundary** — each can
+obtain the signed blob or its hash, and therefore the key material:
+
+- **Xaman** — creates the payload, returns the signed blob, displays the
+  hash.
+- **The configured relay** — the Xaman API path, or the user-hosted
+  proxy (§7) when one is configured. Lock-time blob verification (§5.1)
+  gives integrity *against* a relay — the returned bytes are exactly
+  what the wallet signed — but it cannot give confidentiality *from* a
+  relay: the relay sees the blob by design.
+- **The user's device** — the phone displaying the hash and the machine
+  where the hash is entered; the hash passes through both in the clear.
+
+Any claim wording for v2 must say "wallet-assisted bearer-secret lock."
+"Only your key opens it" is a v1 (seed-held) claim and must never be
+applied to v2. Wallet-exclusive confidentiality for Xaman-held accounts
+is a separate future mode (§11 roadmap) — not a property of this design,
+and not obtainable by adjusting the KDF: the input's distribution, not
+the derivation, is the boundary.
+
 ## 5. Flows
 
 ### 5.1 Lock
@@ -157,7 +181,10 @@ is **not** key material: the key comes only from the txid (§4).
   token-gated Cloudflare Worker the user deploys to *their own* Cloudflare
   account with *their own* Xaman secrets as Worker secrets. Agent-side
   config: `$HASHLOCK_XAMAN_PROXY_URL` + `$HASHLOCK_XAMAN_PROXY_TOKEN`.
-  The proxy holds no state and sees only payload traffic.
+  The proxy holds no state — but "sees only payload traffic" must not be
+  read as "sees nothing sensitive": payload traffic includes the signed
+  blob and its hash, which ARE the v2 key material (§4). Whoever operates
+  the relay is inside the v2 confidentiality boundary.
 - The agent never signs anything. Signing happens only in the user's Xaman,
   by the user's hand, per payload.
 
@@ -173,6 +200,11 @@ Tangem).
 
 ## 9. Risks (stated, not buried)
 
+0. **Confidentiality boundary (HL-01).** v2 is a wallet-assisted
+   bearer-secret lock: Xaman, the configured relay, and the user's device
+   all can obtain the signed blob or its hash, and package + hash = the
+   file. v2 must never be described as wallet-exclusive encryption. See
+   §4 for the full model and §11 for the future exclusive mode.
 1. **Vendor behavior.** v2 depends on Xaman (a) signing the pinned fields
    without mutation — verified tonight, both blobs clean, LLS preserved;
    (b) deterministic signing — verified 8/8 tonight; (c) displaying the tx
@@ -226,5 +258,16 @@ Tangem).
   Events itself** (payload DELETE after the hash is in hand); **simplicity
   is the top product requirement**; name to be self-explanatory with
   Latin roots (his pick from candidates).
-- Open for Mike: the product name; first mainnet lock (a separate go —
-  the testnet production-path test is green); publishing/sharing route.
+- Ruled by Mike 2026-12-24 (SOL audit HL-01, **BOTH, STAGED**): v2
+  ships as an honestly labeled **wallet-assisted bearer-secret lock**
+  (§4 security model); wallet-exclusive confidentiality becomes a
+  separate later mode instead of a claim on this one.
+- **Roadmap — exclusive mode (future, separate mode; NOT designed
+  yet):** wallet-exclusive confidentiality for Xaman-held accounts. It
+  requires a source of key material that the signing services (Xaman,
+  any relay) never see — a local key agreement or an independent
+  user-held secret are possible directions, unexamined. No design work
+  is authorized by this spec; it is recorded here so the boundary of
+  the current design stays explicit.
+- Open for Mike: first mainnet lock (a separate go — the testnet
+  production-path test is green); publishing/sharing route.

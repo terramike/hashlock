@@ -1,0 +1,34 @@
+{
+  "generated": "2026-12-24",
+  "note": "Reproduction vectors for the frozen v2 wire format (docs/WIRE-FORMAT.md). All keys are throwaway test keys; the derived-key column is a SHA-256 fingerprint of the HKDF output, never a production key.",
+  "vectors": [
+    {
+      "name": "live-xaman-sign1",
+      "saltHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "blobSha256": "c508c175faf36fe572b7ca3727ca1e202a6032b95ace3aca0453fe7f624990c7",
+      "txid": "92E926A9BBCC2DE1386ECB9ECDC81786720FBA7B2B8CD0CA4E49837591151794",
+      "keyFingerprintSha256": "028dfcf1e5497f8013bb3956f35a08f3761230d401c3275bcbbf72ed11667541"
+    },
+    {
+      "name": "live-xaman-variant",
+      "saltHex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "blobSha256": "22c40f84d04e918f598e8bbc6b5b6ffb79be1cc753408e0487100832129dfd2b",
+      "txid": "AC4718F99DACCC095CF1738A04AB98AD6D01A780197C4CF530B36A02A1452DF8",
+      "keyFingerprintSha256": "173dad074a5a3569d2ac8e52b423519563bee4c3881f6f22b6e8913f0335e35e"
+    },
+    {
+      "name": "signed-ed25519",
+      "account": "rPpAw9h8FPYnKEJvvc37v6joXJmYE4aLFZ",
+      "saltHex": "11111111111111111111111111111111",
+      "txid": "C3610D0D16799DFA6B23714A9ED99B5B16447F8031F09795641646687F46DDA7",
+      "keyFingerprintSha256": "b85cab39baa69ed72ddf88e8f12d5783a7ea69d5527db8d840c4eccbf01fd347"
+    },
+    {
+      "name": "signed-secp256k1",
+      "account": "raFgnkZ2zdKG6qZ7nwGmvhyrooCfidD8aa",
+      "saltHex": "11111111111111111111111111111111",
+      "txid": "3E2EDF517F5BBA876E9F7B67F7BD698FFF12570F3AC07F1032BEEC81224ADD84",
+      "keyFingerprintSha256": "45f90f6578486687dca91a03d00b5d5286a02ac9bbc34161b95f2b00ec756a96"
+    }
+  ]
+}
