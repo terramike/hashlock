@@ -54,7 +54,7 @@ const UPSTREAM_TIMEOUT_MS = 15000;
 // Eligibility RPC per network (HL-G2-A) — must match src/account-check.mjs.
 const RPC_BASES = {
   TESTNET: 'https://s.altnet.rippletest.net:51234',
-  MAINNET: 'https://xrplcluster.com',
+  MAINNET: 'https://s1.ripple.com:51234',
 };
 const LSF_DISABLE_MASTER = 0x00100000; // AccountRoot flag lsfDisableMasterKey
 

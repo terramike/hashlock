@@ -29,7 +29,7 @@ import { isValidRAddress } from './validate-package.mjs';
 
 export const RPC_BASES = {
   TESTNET: 'https://s.altnet.rippletest.net:51234',
-  MAINNET: 'https://xrplcluster.com',
+  MAINNET: 'https://s1.ripple.com:51234',
 };
 export const LSF_DISABLE_MASTER = 0x00100000; // AccountRoot flag lsfDisableMasterKey
 

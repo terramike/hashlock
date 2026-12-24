@@ -31,7 +31,7 @@ const req = (method, path, { token = ENV.TEST_TOKEN, capability, body } = {}) =>
   },
   body: body ? JSON.stringify(body) : undefined,
 });
-const isRpcCall = (url, init) => String(url).includes('rippletest') || String(url).includes('xrplcluster')
+const isRpcCall = (url, init) => String(url).includes('rippletest') || String(url).includes('ripple.com')
   || String(init?.body || '').includes('account_info');
 const rpcOkResponse = () => new Response(
   JSON.stringify({ result: { status: 'success', validated: true, account_data: { Account: ACCOUNT, Sequence: 749006, Flags: 0 } } }), { status: 200 });
