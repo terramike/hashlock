@@ -92,5 +92,5 @@ test('Amendment A2: a failed pubkey lookup yields null, and a null-key package v
     address: ADDR, network: 'MAINNET', signingPubKey: null, filename: 'a2.txt', recovery: 'verified',
   }, webcrypto);
   assert.equal(pkg.signingPubKey, null);
-  assert.equal(validatePackage(pkg).signingPubKey, null);
+  assert.equal(parsePackageJson(JSON.stringify(pkg)).signingPubKey, null);
 });
